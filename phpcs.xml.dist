@@ -66,10 +66,13 @@
 	<!--
 		Wpml is a thin set of wrappers around WPML's own public filter/action
 		API (wpml_object_id, wpml_active_languages, …) - those hook names are
-		WPML's, not ours to prefix.
+		WPML's, not ours to prefix. Same for Perxel WP MCP's module API hooks.
 	-->
 	<rule ref="WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound">
 		<exclude-pattern>/includes/Wpml.php</exclude-pattern>
+		<!-- Perxel WP MCP's module API (pxwm_register_tools, pxwm_loaded): its names, not ours. -->
+		<exclude-pattern>/includes/Plugin.php</exclude-pattern>
+		<exclude-pattern>/includes/Ai_Tools.php</exclude-pattern>
 	</rule>
 
 	<rule ref="WordPress.NamingConventions.PrefixAllGlobals">

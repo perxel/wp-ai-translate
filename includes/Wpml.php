@@ -21,6 +21,14 @@ class Wpml {
 		return is_array( $languages ) ? $languages : array();
 	}
 
+	/**
+	 * @return string[] Codes of the languages WPML hides from visitors.
+	 */
+	public static function hidden_languages() {
+		$hidden = apply_filters( 'wpml_setting', array(), 'hidden_languages' );
+		return is_array( $hidden ) ? array_values( array_map( 'strval', $hidden ) ) : array();
+	}
+
 	public static function get_default_language() {
 		return apply_filters( 'wpml_default_language', null );
 	}

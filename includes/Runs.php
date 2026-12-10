@@ -222,6 +222,27 @@ class Runs {
 	}
 
 	/**
+	 * Make $user the run's owner (the background runner writes as the owner).
+	 *
+	 * @param int      $run_id Run id.
+	 * @param \WP_User $user   New owner.
+	 */
+	public static function set_owner( $run_id, $user ) {
+		global $wpdb;
+		$wpdb->update( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+			Db::runs(),
+			array(
+				'created_by'      => (int) $user->ID,
+				'created_by_name' => (string) $user->display_name,
+				'updated_at'      => current_time( 'mysql' ),
+			),
+			array( 'id' => $run_id ),
+			array( '%d', '%s', '%s' ),
+			array( '%d' )
+		);
+	}
+
+	/**
 	 * End a run: every item still waiting (pending, or being translated right
 	 * now) is skipped with $message, and the run is 'stopped'. Posts already
 	 * written stay. An item mid-translation finishes and records its result.
