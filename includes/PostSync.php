@@ -97,6 +97,46 @@ class PostSync {
 	}
 
 	/**
+	 * Sets the destination post's slug from its translated title and reads it
+	 * back: a slug that did not stick is reported instead of staying silently in
+	 * the source language. A title that is empty after sanitising (a script with
+	 * no Latin letters) leaves the slug as it is.
+	 *
+	 * @param int    $post_id Destination post id.
+	 * @param string $title   Translated title.
+	 * @return string|null A warning when the slug is not the title's, null when fine.
+	 */
+	public static function apply_slug( $post_id, $title ) {
+		$slug = sanitize_title( $title );
+		if ( '' === $slug ) {
+			return null;
+		}
+
+		$wanted = $slug;
+		$post   = get_post( $post_id );
+		if ( ! $post ) {
+			return null;
+		}
+		if ( $post->post_name !== $slug ) {
+			wp_update_post(
+				array(
+					'ID'        => $post_id,
+					'post_name' => $slug,
+				)
+			);
+		}
+
+		$now = get_post_field( 'post_name', $post_id );
+		// A "-2" suffix is WordPress keeping the slug unique, which is fine.
+		if ( $now === $wanted || 0 === strpos( (string) $now, $wanted . '-' ) ) {
+			return null;
+		}
+
+		/* translators: 1: wanted slug, 2: the slug the post has now. */
+		return sprintf( __( 'Slug is "%2$s", not "%1$s".', 'perxel-ai-translate' ), $wanted, $now );
+	}
+
+	/**
 	 * 'thumbnail' data type: sets the destination post's featured image. Points
 	 * at the destination language's own copy of the image when WPML media
 	 * translation provides one, otherwise the same file as the source.

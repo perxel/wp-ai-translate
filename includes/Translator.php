@@ -222,11 +222,24 @@ class Translator {
 		}
 
 		$usage = $result['usage'];
-		$cost  = Provider::estimate_cost( $usage['prompt_tokens'], $usage['completion_tokens'], $run['input_rate'], $run['output_rate'] );
 
 		$translations = self::collapse_blocks( $run, $item, $result['fields'] );
 		$translations = self::guard_placeholders( $run, $item, $translations );
 		self::warn_missing_keys( $run, $item, $translations );
+
+		$retry                       = self::retry_unchanged(
+			$run,
+			array(
+				$item['id'] => array(
+					'item'         => $item,
+					'translations' => $translations,
+				),
+			)
+		)[ $item['id'] ];
+		$translations                = $retry['translations'];
+		$usage['prompt_tokens']     += $retry['prompt_tokens'];
+		$usage['completion_tokens'] += $retry['completion_tokens'];
+		$cost                        = Provider::estimate_cost( $usage['prompt_tokens'], $usage['completion_tokens'], $run['input_rate'], $run['output_rate'] );
 
 		Runs::log(
 			$run['id'],
@@ -244,6 +257,78 @@ class Translator {
 				'cost_usd'          => $cost,
 			)
 		);
+	}
+
+	/**
+	 * A title (or term name, SEO title) the model handed back unchanged although
+	 * its source has words of its own language - all-caps titles do this - is
+	 * asked for once more, alone, with a pointed instruction. The second answer
+	 * is used when it differs; otherwise the first stays and the log says so.
+	 *
+	 * @param array   $run     Run row.
+	 * @param array[] $entries Item id => array( 'item' => item, 'translations' => field key => text ).
+	 * @return array[] Item id => array( 'translations' => ..., 'prompt_tokens' => int, 'completion_tokens' => int ) of the extra request (0 when none).
+	 */
+	public static function retry_unchanged( array $run, array $entries ) {
+		$payload = array();
+		foreach ( $entries as $id => $entry ) {
+			foreach ( (array) $entry['item']['fields'] as $field ) {
+				if ( ! in_array( $field['key'], Fields::TITLE_KEYS, true ) || ! isset( $entry['translations'][ $field['key'] ] ) ) {
+					continue;
+				}
+				$source = Fields::get_value( $entry['item']['source_post_id'], $field );
+				if ( Fields::looks_untranslated( $source, (string) $entry['translations'][ $field['key'] ] ) ) {
+					$payload[ (string) $id ][ $field['key'] ] = $source;
+				}
+			}
+		}
+
+		$out = array();
+		foreach ( $entries as $id => $entry ) {
+			$out[ $id ] = array(
+				'translations'      => $entry['translations'],
+				'prompt_tokens'     => 0,
+				'completion_tokens' => 0,
+			);
+		}
+		if ( ! $payload ) {
+			return $out;
+		}
+
+		Runs::log( $run['id'], 0, sprintf( '%d title(s) came back unchanged (#%s); asking once more', count( $payload, COUNT_RECURSIVE ) - count( $payload ), implode( ', #', array_keys( $payload ) ) ) );
+
+		$result = Provider::translate_batch(
+			$payload,
+			$run['source_lang'],
+			$run['dest_lang'],
+			$run['model'],
+			static function ( $message ) use ( $run ) {
+				Runs::log( $run['id'], 0, 'retry: ' . $message );
+			},
+			sprintf( 'Each value below is a title or name written in "%s" that was returned untranslated by mistake. Translate it into "%s" like any other title, keeping capitals if the original is in capitals.', $run['source_lang'], $run['dest_lang'] )
+		);
+
+		if ( is_wp_error( $result ) ) {
+			Runs::log( $run['id'], 0, 'retry failed, keeping the first answers: ' . $result->get_error_message() );
+			return $out;
+		}
+
+		$share = 1 / max( 1, count( $payload ) );
+		foreach ( $payload as $id => $keys ) {
+			$id = (int) $id;
+			foreach ( $keys as $key => $source ) {
+				$again = $result['results'][ (string) $id ][ $key ] ?? null;
+				if ( is_string( $again ) && '' !== trim( $again ) && ! Fields::looks_untranslated( $source, $again ) ) {
+					$out[ $id ]['translations'][ $key ] = $again;
+				} else {
+					Runs::log( $run['id'], $id, sprintf( '%s: %s still unchanged after the retry, keeping it', self::post_label( $entries[ $id ]['item']['source_post_id'], $entries[ $id ]['item']['post_type'] ), $key ) );
+				}
+			}
+			$out[ $id ]['prompt_tokens']     = (int) round( $result['usage']['prompt_tokens'] * $share );
+			$out[ $id ]['completion_tokens'] = (int) round( $result['usage']['completion_tokens'] * $share );
+		}
+
+		return $out;
 	}
 
 	/**
@@ -695,6 +780,7 @@ class Translator {
 		}
 
 		$changes = array();
+		$entries = array();
 
 		foreach ( $items as $item ) {
 			$id    = $item['id'];
@@ -723,6 +809,11 @@ class Translator {
 
 			Runs::log( $run['id'], $id, sprintf( '%s: translated - batch share %s', $label, self::cost_label( $cost ) ) );
 
+			$entries[ $id ] = array(
+				'item'         => $item,
+				'translations' => $translations,
+			);
+
 			$changes[ $id ] = array(
 				'error_message'     => null,
 				'preview'           => $translations,
@@ -730,6 +821,14 @@ class Translator {
 				'completion_tokens' => $job_usage['completion_tokens'],
 				'cost_usd'          => $cost,
 			);
+		}
+
+		// Titles the model returned unchanged: one extra request for all of them.
+		foreach ( self::retry_unchanged( $run, $entries ) as $id => $retry ) {
+			$changes[ $id ]['preview']            = $retry['translations'];
+			$changes[ $id ]['prompt_tokens']     += $retry['prompt_tokens'];
+			$changes[ $id ]['completion_tokens'] += $retry['completion_tokens'];
+			$changes[ $id ]['cost_usd']          += Provider::estimate_cost( $retry['prompt_tokens'], $retry['completion_tokens'], $run['input_rate'], $run['output_rate'] );
 		}
 
 		return $changes;
@@ -756,14 +855,10 @@ class Translator {
 			case 'title':
 				$result = self::apply_text_field_group( self::field_defs_for_type( $fields, 'title' ), $dest_post_id, $translations, $strict );
 				if ( $result['success'] && isset( $translations['post_title'] ) && '' !== $translations['post_title'] ) {
-					$slug = sanitize_title( $translations['post_title'] );
-					if ( $slug ) {
-						wp_update_post(
-							array(
-								'ID'        => $dest_post_id,
-								'post_name' => $slug,
-							)
-						);
+					// The slug follows the translated title, for every post type.
+					$slug_note = PostSync::apply_slug( $dest_post_id, $translations['post_title'] );
+					if ( $slug_note ) {
+						$result['message'] = trim( (string) $result['message'] . ' ' . $slug_note );
 					}
 				}
 				return $result;
