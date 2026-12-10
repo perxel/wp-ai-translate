@@ -107,7 +107,19 @@ confirmed) wires `Admin`, `BulkAction`, `AdminBar` (and `Cli` under WP-CLI).
   SCF/ACF blocks' `data`, by ACF field type (`acf_get_field`) or a heuristic.
   `pxat_block_attribute_is_copy` filters the decision. No WP functions inside, so a
   plain PHP script can test it on a real page.
-- **`Cli`** - `wp perxel-ai-translate run|runs|config`, registered only when WP_CLI;
+- **`Terms`** - taxonomy terms as run items (`post_type` `term:{taxonomy}`,
+  `source_post_id` = term id), so they batch, cost and retry like posts. A run
+  adds the not-yet-translated terms of its posts first (`Confirm::create_run`);
+  `Terms::write_item()` creates the term with WPML switched to the target
+  language, joins it to the source's trid, and attaches it to posts of the run
+  written before it. Term ids in WPML's tables are `term_taxonomy_id`s.
+- **`Links`** - after a run (`Runs::maybe_finish`) and from the `links` command:
+  `Links::replace()` (pure) swaps the source-language post/term URLs for the
+  target permalinks in content, block JSON with escaped slashes included.
+- **`PostSync::write_terms()`** - the translated post's terms: WPML converts ids
+  to the current language and hides other languages' terms from a replace, so
+  the write runs in the target language and source-language leftovers are removed.
+- **`Cli`** - `wp perxel-ai-translate run|terms|links|runs|config`, registered only when WP_CLI;
   same `Confirm::create_run()` / `Translator` path as the Run screen.
 - **`Confirm`** - the "Translation" screen (menu slug `pxat-confirm`, off the
   menu, reached only by redirect). The selection is *not* stored: entry points
@@ -196,9 +208,11 @@ so its `ignore-codes` (in `lint.yml`) repeats
 the two documented `PrefixAllGlobals` false positives: the `wpml_*` hook names
 (WPML's API) and view-template variables.
 
-There are no automated tests and no WP/WPML in the lint environment - `phpcs` and
-`php -l` verify syntax and style only. Behaviour must be smoke-tested on a real
-WPML site.
+There is no WP/WPML in the lint environment - `phpcs` and `php -l` verify syntax and
+style only. `tests/` holds plain-PHP scripts (`php tests/test-*.php`, not shipped, not
+run by CI) over a tiny in-memory WPML (`tests/bootstrap.php`) for the logic that
+bites: term remap, term items, link replacement, untranslated-title retry. Run them
+after touching those. Behaviour still has to be smoke-tested on a real WPML site.
 
 ## WordPress.org / Plugin Check compliance
 
