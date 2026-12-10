@@ -274,7 +274,7 @@ class Confirm {
 	 * @param array  $config    read_config() result.
 	 * @return array
 	 */
-	protected static function build_plan( array $post_ids, $post_type, array $config ) {
+	public static function build_plan( array $post_ids, $post_type, array $config ) {
 		$selected_types = 'full' === $config['data_mode'] ? Fields::DATA_TYPES : $config['custom_types'];
 		$model          = Settings::model();
 
