@@ -34,15 +34,17 @@ export PXAT_THEME_DIR="$T"
 export PXAT_SITE=https://perxel-theme.ddev.site
 export NODE_EXTRA_CA_CERTS="$(mkcert -CAROOT)/rootCA.pem"
 
+P=$(dwp db prefix | tail -1)
+
 compare() {
   ok=1
   dwp plugin list --format=csv --fields=name,status,version | grep -v '^Warning' > /tmp/pxat-009-after.csv
   grep -v '^Warning' "$BASE" > /tmp/pxat-009-before.csv
   if diff -q /tmp/pxat-009-before.csv /tmp/pxat-009-after.csv >/dev/null 2>&1; then echo "ok T plugin list equals the baseline"; else echo "FAIL T plugin list differs"; diff /tmp/pxat-009-before.csv /tmp/pxat-009-after.csv; ok=0; fi
-  n=$(dwp db query "SHOW TABLES LIKE 'wp\_icl\_%'" --skip-column-names | grep -c . ); [ "$n" = 0 ] && echo "ok T no icl_* tables" || { echo "FAIL T $n icl_* tables left"; ok=0; }
-  n=$(dwp db query "SHOW TABLES LIKE 'wp\_pxat\_%'" --skip-column-names | grep -c . ); [ "$n" = 0 ] && echo "ok T no pxat_* tables" || { echo "FAIL T $n pxat_* tables left"; ok=0; }
-  n=$(dwp db query "SELECT COUNT(1) FROM wp_options WHERE option_name LIKE '%pxat%'" --skip-column-names | tail -1); [ "$n" = 0 ] && echo "ok T no pxat options (transients included)" || { echo "FAIL T $n pxat options left"; ok=0; }
-  n=$(dwp db query "SELECT COUNT(1) FROM wp_posts WHERE post_title LIKE '%pxat-test%'" --skip-column-names | tail -1); [ "$n" = 0 ] && echo "ok T no pxat-test posts" || { echo "FAIL T $n pxat-test posts left"; ok=0; }
+  n=$(dwp db query "SHOW TABLES LIKE '${P}icl%'" --skip-column-names | grep -c . ); [ "$n" = 0 ] && echo "ok T no icl_* tables" || { echo "FAIL T $n icl_* tables left"; ok=0; }
+  n=$(dwp db query "SHOW TABLES LIKE '${P}pxat%'" --skip-column-names | grep -c . ); [ "$n" = 0 ] && echo "ok T no pxat_* tables" || { echo "FAIL T $n pxat_* tables left"; ok=0; }
+  n=$(dwp db query "SELECT COUNT(1) FROM ${P}options WHERE option_name LIKE '%pxat%'" --skip-column-names | grep -v "^$" | tail -1); [ "$n" = 0 ] && echo "ok T no pxat options (transients included)" || { echo "FAIL T $n pxat options left"; ok=0; }
+  n=$(dwp db query "SELECT COUNT(1) FROM ${P}posts WHERE post_title LIKE '%pxat-test%'" --skip-column-names | grep -v "^$" | tail -1); [ "$n" = 0 ] && echo "ok T no pxat-test posts" || { echo "FAIL T $n pxat-test posts left"; ok=0; }
   n=$(dwp cron event list --hook=pxat_bg_tick --format=count | tail -1); [ "$n" = 0 ] && echo "ok T no scheduled pxat_bg_tick" || { echo "FAIL T $n pxat_bg_tick events left"; ok=0; }
   [ "$ok" = 1 ]
 }
@@ -61,15 +63,15 @@ teardown() {
   n=$(dwp cron event list --hook=pxat_bg_tick --format=count | tail -1)
   [ "$n" = 0 ] && echo "ok 17 deactivating clears every scheduled pxat_bg_tick" || echo "FAIL 17 $n pxat_bg_tick events after deactivation"
   dwp plugin uninstall perxel-ai-translate
-  n=$(dwp db query "SHOW TABLES LIKE 'wp\_pxat\_%'" --skip-column-names | grep -c .)
-  o=$(dwp db query "SELECT COUNT(1) FROM wp_options WHERE option_name LIKE '%pxat%'" --skip-column-names | tail -1)
+  n=$(dwp db query "SHOW TABLES LIKE '${P}pxat%'" --skip-column-names | grep -c .)
+  o=$(dwp db query "SELECT COUNT(1) FROM ${P}options WHERE option_name LIKE '%pxat%'" --skip-column-names | grep -v "^$" | tail -1)
   [ "$n" = 0 ] && [ "$o" = 0 ] && echo "ok 17 uninstall removes the tables and every pxat option (pxat_bg_state, transients)" || echo "FAIL 17 after uninstall: $n tables, $o options"
   [ -d "$PL/perxel-ai-translate" ] && rm -rf "$PL/perxel-ai-translate"
   [ -d "$T/.pxat-009-aside" ] && mv "$T/.pxat-009-aside" "$PL/perxel-ai-translate"
   dwp plugin deactivate sitepress-multilingual-cms
   dwp plugin uninstall sitepress-multilingual-cms
-  for t in $(dwp db query "SHOW TABLES LIKE 'wp\_icl\_%'" --skip-column-names); do dwp db query "DROP TABLE IF EXISTS \`$t\`" >/dev/null; done
-  for o in $(dwp db query "SELECT option_name FROM wp_options WHERE option_name LIKE 'icl\_%' OR option_name LIKE '\_icl\_%' OR option_name LIKE 'wpml%' OR option_name LIKE '\_wpml%' OR option_name LIKE 'WPML%'" --skip-column-names); do dwp option delete "$o" >/dev/null; done
+  for t in $(dwp db query "SHOW TABLES LIKE '${P}icl%'" --skip-column-names); do dwp db query "DROP TABLE IF EXISTS \`$t\`" >/dev/null; done
+  for o in $(dwp db query "SELECT option_name FROM ${P}options WHERE option_name LIKE 'icl\_%' OR option_name LIKE '\_icl\_%' OR option_name LIKE 'wpml%' OR option_name LIKE '\_wpml%' OR option_name LIKE 'WPML%'" --skip-column-names); do dwp option delete "$o" >/dev/null; done
   dwp option delete pxwm_abilities >/dev/null 2>&1
   rm -rf "$TD" "$T/sitepress-multilingual-cms-4.9.7.zip"
   rm -f /tmp/pxat-009-admin-pass /tmp/pxat-009-editor-pass /tmp/pxat-009-admin-login /tmp/pxat-009-after.csv /tmp/pxat-009-before.csv

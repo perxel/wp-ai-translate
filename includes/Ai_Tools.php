@@ -1052,7 +1052,8 @@ class Ai_Tools {
 	protected static function plain_usd( $usd ) {
 		$usd = (float) $usd;
 		if ( $usd > 0 && $usd < 0.01 ) {
-			return rtrim( rtrim( number_format( $usd, 6, '.', '' ), '0' ), '.' );
+			$out = rtrim( rtrim( number_format( $usd, 8, '.', '' ), '0' ), '.' );
+			return '0' === $out ? '0.00000001' : $out;
 		}
 		return number_format( $usd, 2, '.', '' );
 	}

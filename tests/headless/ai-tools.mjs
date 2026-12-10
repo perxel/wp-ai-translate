@@ -103,7 +103,8 @@ if (cmd === 'list') {
   keep(res);
   res = await fetch(`${SITE}/wp-admin/admin.php?page=pxat-progress&run_id=${runId}`, { headers: { Cookie: cookies() }, signal: AbortSignal.timeout(60000) });
   const html = await res.text();
-  const nonce = (html.match(/"nonce":"([0-9a-f]+)"/) || [])[1];
+  const loc = (html.match(/PXAT_Progress = (\{.*?\});/) || [])[1];
+  const nonce = loc ? JSON.parse(loc).nonce : '';
   ok(15, 'logged in, the Progress screen gives its nonce', !!nonce, `HTTP ${res.status}`);
   let phase = '';
   for (let i = 0; nonce && i < 20 && phase !== 'complete'; i++) {
@@ -113,8 +114,11 @@ if (cmd === 'list') {
       body: new URLSearchParams({ action: 'pxat_process', nonce, run_id: String(runId) }),
       signal: AbortSignal.timeout(200000),
     });
-    const j = await res.json().catch(() => ({}));
+    const text = await res.text();
+    let j = {};
+    try { j = JSON.parse(text); } catch { /* shown below */ }
     phase = j?.data?.phase || '';
+    if (!phase) console.log(`   pxat_process HTTP ${res.status}: ${text.slice(0, 300)}`);
   }
   ok(15, `pxat_process calls brought the run to complete (${phase})`, phase === 'complete');
 } else if (cmd === 'real') {
