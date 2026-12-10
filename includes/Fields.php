@@ -318,11 +318,7 @@ class Fields {
 			if ( empty( $meta[ $taxonomy ] ) || ! is_array( $meta[ $taxonomy ] ) ) {
 				continue;
 			}
-			$term_ids = wp_get_object_terms( $post_id, $taxonomy, array( 'fields' => 'ids' ) );
-			if ( is_wp_error( $term_ids ) ) {
-				continue;
-			}
-			foreach ( $term_ids as $term_id ) {
+			foreach ( PostSync::raw_term_ids( $post_id, $taxonomy ) as $term_id ) {
 				foreach ( self::YOAST_TERM_KEYS as $key ) {
 					if ( isset( $meta[ $taxonomy ][ $term_id ][ $key ] ) && '' !== trim( (string) $meta[ $taxonomy ][ $term_id ][ $key ] ) ) {
 						$defs[] = array(

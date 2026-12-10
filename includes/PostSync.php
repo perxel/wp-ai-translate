@@ -199,8 +199,87 @@ class PostSync {
 	}
 
 	/**
+	 * The ids of every term a post has in a taxonomy, whatever language the
+	 * terms are in. WPML filters term queries to its current language, so this
+	 * reads the relationship rows directly.
+	 *
+	 * @param int    $post_id  Post id.
+	 * @param string $taxonomy Taxonomy.
+	 * @return int[]
+	 */
+	public static function raw_term_ids( $post_id, $taxonomy ) {
+		global $wpdb;
+
+		$ids = $wpdb->get_col( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- WPML hides other languages' terms from the API.
+			$wpdb->prepare(
+				'SELECT tt.term_id FROM %i tr JOIN %i tt ON tt.term_taxonomy_id = tr.term_taxonomy_id WHERE tr.object_id = %d AND tt.taxonomy = %s ORDER BY tr.term_order, tt.term_id',
+				$wpdb->term_relationships,
+				$wpdb->term_taxonomy,
+				$post_id,
+				$taxonomy
+			)
+		);
+
+		return array_values( array_unique( array_map( 'intval', (array) $ids ) ) );
+	}
+
+	/**
+	 * Writes a destination post's terms in one taxonomy: exactly $dest_term_ids.
+	 *
+	 * WPML turns the ids handed to wp_set_object_terms() into the current
+	 * language's terms, so the write runs with WPML switched to the destination
+	 * language. It also hides the other languages' terms from the call's
+	 * "replace", so source-language terms left on the post (a translated post
+	 * that started as a copy) are removed here, but only those that have a
+	 * destination-language counterpart: a term with no translation stays.
+	 *
+	 * @param int    $dest_post_id  Destination post id.
+	 * @param string $taxonomy      Taxonomy.
+	 * @param int[]  $dest_term_ids Destination-language term ids.
+	 * @param string $dest_lang     Destination language.
+	 */
+	public static function write_terms( $dest_post_id, $taxonomy, array $dest_term_ids, $dest_lang ) {
+		global $wpdb;
+
+		$current = Wpml::get_current_language();
+		Wpml::switch_language( $dest_lang );
+		wp_set_object_terms( $dest_post_id, $dest_term_ids, $taxonomy, false );
+
+		$left = array_diff( self::raw_term_ids( $dest_post_id, $taxonomy ), $dest_term_ids );
+		$gone = array();
+		foreach ( $left as $term_id ) {
+			$counterpart = Wpml::get_object_id( $term_id, $taxonomy, $dest_lang, false );
+			if ( $counterpart && (int) $counterpart !== (int) $term_id ) {
+				$gone[] = (int) $term_id;
+			}
+		}
+
+		if ( $gone ) {
+			$tt_ids = array();
+			foreach ( $gone as $term_id ) {
+				$term = get_term( $term_id, $taxonomy );
+				if ( $term && ! is_wp_error( $term ) ) {
+					$tt_ids[] = (int) $term->term_taxonomy_id;
+				}
+			}
+			foreach ( $tt_ids as $tt_id ) {
+				$where = array(
+					'object_id'        => $dest_post_id,
+					'term_taxonomy_id' => $tt_id,
+				);
+				// wp_remove_object_terms() does not see another language's terms under WPML.
+				$wpdb->delete( $wpdb->term_relationships, $where ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+			}
+			clean_object_term_cache( $dest_post_id, get_post_type( $dest_post_id ) );
+			wp_update_term_count_now( $tt_ids, $taxonomy );
+		}
+
+		Wpml::switch_language( $current );
+	}
+
+	/**
 	 * 'taxonomy' data type: remaps every taxonomy term on the source post to its
-	 * destination-language counterpart via WPML.
+	 * destination-language counterpart via WPML, and Yoast's primary term.
 	 *
 	 * @param int    $source_post_id Source post ID.
 	 * @param int    $dest_post_id   Destination post ID.
@@ -215,13 +294,8 @@ class PostSync {
 		$missing    = array();
 
 		foreach ( $taxonomies as $taxonomy ) {
-			// Every term on the source post, whatever WPML's current admin
-			// language is: lift WPML's language filter for this one read.
-			$current_lang = Wpml::get_current_language();
-			Wpml::switch_language( 'all' );
-			$term_ids = wp_get_object_terms( $source_post_id, $taxonomy, array( 'fields' => 'ids' ) );
-			Wpml::switch_language( $current_lang );
-			if ( is_wp_error( $term_ids ) || empty( $term_ids ) ) {
+			$term_ids = self::raw_term_ids( $source_post_id, $taxonomy );
+			if ( empty( $term_ids ) ) {
 				continue;
 			}
 
@@ -236,7 +310,7 @@ class PostSync {
 			}
 
 			if ( $dest_term_ids ) {
-				$plan[ $taxonomy ] = $dest_term_ids;
+				$plan[ $taxonomy ] = array_values( array_unique( $dest_term_ids ) );
 			}
 		}
 
@@ -253,7 +327,16 @@ class PostSync {
 		}
 
 		foreach ( $plan as $taxonomy => $dest_term_ids ) {
-			wp_set_object_terms( $dest_post_id, $dest_term_ids, $taxonomy, false );
+			self::write_terms( $dest_post_id, $taxonomy, $dest_term_ids, $dest_lang );
+
+			// Yoast's primary category / project type.
+			$primary = (int) get_post_meta( $source_post_id, '_yoast_wpseo_primary_' . $taxonomy, true );
+			if ( $primary ) {
+				$dest_primary = Wpml::get_object_id( $primary, $taxonomy, $dest_lang, false );
+				if ( $dest_primary ) {
+					update_post_meta( $dest_post_id, '_yoast_wpseo_primary_' . $taxonomy, (int) $dest_primary );
+				}
+			}
 		}
 
 		return array(
