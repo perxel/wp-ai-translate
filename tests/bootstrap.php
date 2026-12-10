@@ -38,7 +38,7 @@ function apply_filters( $hook, $value ) {
 		case 'wpml_object_id':
 			return t_object_id( $a[1], $a[4] ?? $GLOBALS['t']['lang'], (bool) $a[3] );
 		case 'wpml_element_trid':
-			return t_trid_by_ttid( (int) $a[1] );
+			return t_trid_by_ttid( (int) $a[2] );
 	}
 	return $value;
 }
@@ -192,4 +192,55 @@ function check( $label, $cond ) {
 function finish() {
 	echo $GLOBALS['fails'] ? "\n{$GLOBALS['fails']} FAILED\n" : "\nall passed\n";
 	exit( $GLOBALS['fails'] ? 1 : 0 );
+}
+
+// ---- terms -----------------------------------------------------------------
+function sanitize_title( $s ) {
+	return trim( preg_replace( '/[^a-z0-9]+/', '-', strtolower( $s ) ), '-' );
+}
+function wp_list_pluck( $list, $field ) {
+	return array_map(
+		function ( $i ) use ( $field ) {
+			return $i[ $field ];
+		},
+		$list
+	);
+}
+function is_taxonomy_hierarchical( $taxonomy ) {
+	return 'category' === $taxonomy;
+}
+function get_ancestors( $id, $taxonomy ) {
+	$out = array();
+	while ( ! empty( $GLOBALS['t']['terms'][ $id ]['parent'] ) ) {
+		$id    = $GLOBALS['t']['terms'][ $id ]['parent'];
+		$out[] = $id;
+	}
+	return $out;
+}
+function get_option( $name, $default = false ) {
+	return $GLOBALS['t']['options'][ $name ] ?? $default;
+}
+function update_option( $name, $value ) {
+	$GLOBALS['t']['options'][ $name ] = $value;
+}
+/** Names and slugs are unique per taxonomy and language (WPML), slugs per taxonomy (WP). */
+function wp_insert_term( $name, $taxonomy, $args = array() ) {
+	$lang = $GLOBALS['t']['lang'];
+	$slug = $args['slug'] ?? sanitize_title( $name );
+	foreach ( $GLOBALS['t']['terms'] as $id => $row ) {
+		if ( $row['taxonomy'] === $taxonomy && ( $row['slug'] === $slug || ( $row['lang'] === $lang && $row['name'] === $name ) ) ) {
+			return new WP_Error( 'term_exists', 'A term with the name provided already exists.', $id );
+		}
+	}
+	$id = $GLOBALS['t']['next_term']++;
+	t_add_term( $id, $taxonomy, $lang, 'auto-' . $id, $name, $args['parent'] ?? 0 );
+	$GLOBALS['t']['terms'][ $id ]['slug']        = $slug;
+	$GLOBALS['t']['terms'][ $id ]['description'] = $args['description'] ?? '';
+	return array( 'term_id' => $id, 'term_taxonomy_id' => $id );
+}
+function wp_update_term( $id, $taxonomy, $args = array() ) {
+	foreach ( $args as $k => $v ) {
+		$GLOBALS['t']['terms'][ $id ][ $k ] = $v;
+	}
+	return array( 'term_id' => $id );
 }

@@ -319,17 +319,41 @@ class Fields {
 				continue;
 			}
 			foreach ( PostSync::raw_term_ids( $post_id, $taxonomy ) as $term_id ) {
-				foreach ( self::YOAST_TERM_KEYS as $key ) {
-					if ( isset( $meta[ $taxonomy ][ $term_id ][ $key ] ) && '' !== trim( (string) $meta[ $taxonomy ][ $term_id ][ $key ] ) ) {
-						$defs[] = array(
-							'key'       => sprintf( 'yoast_term:%s:%d:%s', $taxonomy, $term_id, $key ),
-							'source'    => 'yoast_term',
-							'taxonomy'  => $taxonomy,
-							'term_id'   => (int) $term_id,
-							'term_meta' => $key,
-						);
-					}
-				}
+				$defs = array_merge( $defs, self::get_yoast_term_field_defs( $term_id, $taxonomy, $meta ) );
+			}
+		}
+
+		return $defs;
+	}
+
+	/**
+	 * Yoast's non-empty meta of one term, as field defs keyed
+	 * `yoast_term:{taxonomy}:{term_id}:{meta key}`.
+	 *
+	 * @param int        $term_id  Term id.
+	 * @param string     $taxonomy Taxonomy.
+	 * @param array|null $meta     The `wpseo_taxonomy_meta` option, when already read.
+	 * @return array
+	 */
+	public static function get_yoast_term_field_defs( $term_id, $taxonomy, $meta = null ) {
+		$defs = array();
+
+		if ( ! defined( 'WPSEO_VERSION' ) ) {
+			return $defs;
+		}
+		if ( null === $meta ) {
+			$meta = get_option( 'wpseo_taxonomy_meta', array() );
+		}
+
+		foreach ( self::YOAST_TERM_KEYS as $key ) {
+			if ( isset( $meta[ $taxonomy ][ $term_id ][ $key ] ) && '' !== trim( (string) $meta[ $taxonomy ][ $term_id ][ $key ] ) ) {
+				$defs[] = array(
+					'key'       => sprintf( 'yoast_term:%s:%d:%s', $taxonomy, $term_id, $key ),
+					'source'    => 'yoast_term',
+					'taxonomy'  => $taxonomy,
+					'term_id'   => (int) $term_id,
+					'term_meta' => $key,
+				);
 			}
 		}
 
@@ -503,6 +527,11 @@ class Fields {
 			case 'yoast':
 				return (string) get_post_meta( $post_id, $field['key'], true );
 
+			case 'term':
+				// $post_id is the term id for a term item (see Terms).
+				$term = get_term( (int) $post_id, $field['taxonomy'] );
+				return $term && ! is_wp_error( $term ) ? (string) $term->{$field['key']} : '';
+
 			case 'yoast_term':
 				$meta = get_option( 'wpseo_taxonomy_meta', array() );
 				return (string) ( $meta[ $field['taxonomy'] ][ $field['term_id'] ][ $field['term_meta'] ] ?? '' );
@@ -550,8 +579,9 @@ class Fields {
 				update_post_meta( $post_id, $field['key'], wp_slash( $value ) );
 				break;
 
+			case 'term':
 			case 'yoast_term':
-				// A term meta value is written for the destination language's own term.
+				// A term's own fields are written by Terms::write_item(); a term meta value is written for the destination language's own term.
 				// $post_id is not used; see Translator::apply_type().
 				break;
 		}
