@@ -300,6 +300,77 @@ class Cli {
 	}
 
 	/**
+	 * Point internal links in translated content at the translated pages.
+	 *
+	 * Replaces the URLs of the site's own source-language posts and terms in the
+	 * target language's content (post content and excerpt, block JSON included)
+	 * with the target-language permalinks. A run does this for its own posts
+	 * when it ends; use this for content translated earlier, or after more
+	 * pages were translated. No model calls, no cost.
+	 *
+	 * ## OPTIONS
+	 *
+	 * --lang=<code>
+	 * : Target language.
+	 *
+	 * [--post_type=<types>]
+	 * : Comma-separated post types. Default: every translatable type.
+	 *
+	 * [--dry-run]
+	 * : List the posts that would change, change nothing.
+	 *
+	 * ## EXAMPLES
+	 *
+	 *     wp perxel-ai-translate links --lang=en --dry-run
+	 *     wp perxel-ai-translate links --lang=en --post_type=page,project
+	 *
+	 * @param array $args       Positional args (none).
+	 * @param array $assoc_args Flags.
+	 */
+	public function links( $args, $assoc_args ) {
+		unset( $args );
+		self::prepare();
+
+		$dest      = isset( $assoc_args['lang'] ) ? sanitize_text_field( $assoc_args['lang'] ) : '';
+		$source    = (string) Wpml::get_default_language();
+		$languages = Wpml::get_active_languages();
+		if ( '' === $dest || ! isset( $languages[ $dest ] ) || $dest === $source ) {
+			\WP_CLI::error( sprintf( '--lang must be an active WPML language other than the default (%s). Active: %s.', $source, implode( ', ', array_keys( $languages ) ) ) );
+		}
+
+		$translatable = PostTypes::get_translatable_post_types();
+		$types        = isset( $assoc_args['post_type'] ) ? array_filter( array_map( 'trim', explode( ',', $assoc_args['post_type'] ) ) ) : $translatable;
+		$bad          = array_diff( $types, $translatable );
+		if ( $bad ) {
+			\WP_CLI::error( sprintf( 'Not a translatable post type: %s. Translatable: %s.', implode( ', ', $bad ), implode( ', ', $translatable ) ) );
+		}
+
+		$ids = array();
+		foreach ( $types as $type ) {
+			$found = get_posts(
+				array(
+					'post_type'   => $type,
+					'post_status' => 'any',
+					'numberposts' => -1,
+					'fields'      => 'ids',
+				)
+			);
+			foreach ( $found as $id ) {
+				if ( Wpml::get_post_language( $id ) === $dest ) {
+					$ids[] = $id;
+				}
+			}
+		}
+
+		$dry_run = isset( $assoc_args['dry-run'] );
+		$changed = Links::localize_posts( $ids, $source, $dest, $dry_run );
+		if ( $changed ) {
+			\WP_CLI\Utils\format_items( 'table', $changed, array( 'id', 'post_type', 'title', 'links' ) );
+		}
+		\WP_CLI::success( sprintf( '%d link(s) in %d of %d %s post(s)%s.', array_sum( wp_list_pluck( $changed, 'links' ) ), count( $changed ), count( $ids ), $dest, $dry_run ? ' would change' : ' changed' ) );
+	}
+
+	/**
 	 * List the latest runs with their cost.
 	 *
 	 * ## OPTIONS
