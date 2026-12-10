@@ -423,6 +423,65 @@ class Fields {
 		return array();
 	}
 
+	/**
+	 * The text to send to the model for a post's fields: field key => text.
+	 * Block-editor content is split into its readable segments, keyed
+	 * `post_content#s0001`, so markup, block comments and JSON are never sent
+	 * (see Blocks). Everything else is sent as is.
+	 *
+	 * @param int   $post_id Source post ID.
+	 * @param array $fields  Field defs.
+	 * @return array
+	 */
+	public static function payload_for( $post_id, array $fields ) {
+		$payload = array();
+		foreach ( $fields as $field ) {
+			$value = self::get_value( $post_id, $field );
+			if ( self::is_block_content( $field, $value ) ) {
+				foreach ( Blocks::segments( $value ) as $key => $text ) {
+					$payload[ 'post_content#' . $key ] = $text;
+				}
+				continue;
+			}
+			$payload[ $field['key'] ] = $value;
+		}
+		return $payload;
+	}
+
+	/**
+	 * Turn a model reply for payload_for() back into field key => text: the
+	 * `post_content#sNNNN` segments are put back into the source markup.
+	 *
+	 * @param int      $post_id      Source post ID.
+	 * @param array    $fields       Field defs.
+	 * @param array    $translations The model's reply.
+	 * @param string[] $warnings     Segments kept as their source text.
+	 * @return array
+	 */
+	public static function collapse( $post_id, array $fields, array $translations, &$warnings = array() ) {
+		foreach ( $fields as $field ) {
+			$value = self::get_value( $post_id, $field );
+			if ( ! self::is_block_content( $field, $value ) ) {
+				continue;
+			}
+
+			$segments = array();
+			foreach ( $translations as $key => $text ) {
+				if ( 0 === strpos( (string) $key, 'post_content#' ) ) {
+					$segments[ substr( $key, strlen( 'post_content#' ) ) ] = $text;
+					unset( $translations[ $key ] );
+				}
+			}
+
+			$translations['post_content'] = Blocks::rebuild( $value, $segments, $warnings );
+		}
+		return $translations;
+	}
+
+	protected static function is_block_content( array $field, $value ) {
+		return 'core' === $field['source'] && 'post_content' === $field['key'] && Blocks::has_blocks( $value );
+	}
+
 	public static function get_value( $post_id, array $field ) {
 		switch ( $field['source'] ) {
 			case 'core':

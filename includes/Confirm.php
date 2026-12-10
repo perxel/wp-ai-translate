@@ -331,10 +331,7 @@ class Confirm {
 			$row_cost   = 0.0;
 
 			if ( ! empty( $fields ) ) {
-				$payload = array();
-				foreach ( $fields as $field ) {
-					$payload[ $field['key'] ] = Fields::get_value( $source_id, $field );
-				}
+				$payload       = Fields::payload_for( $source_id, $fields );
 				$estimate      = Provider::estimate_job_tokens( $payload, $system_prompt_chars );
 				$row_tokens    = $estimate['prompt_tokens'] + $estimate['completion_tokens'];
 				$row_cost      = Provider::estimate_cost( $estimate['prompt_tokens'], $estimate['completion_tokens'], $model['input'], $model['output'] );

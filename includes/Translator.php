@@ -96,11 +96,7 @@ class Translator {
 	}
 
 	protected static function build_payload( array $item ) {
-		$payload = array();
-		foreach ( (array) $item['fields'] as $field ) {
-			$payload[ $field['key'] ] = Fields::get_value( $item['source_post_id'], $field );
-		}
-		return $payload;
+		return Fields::payload_for( $item['source_post_id'], (array) $item['fields'] );
 	}
 
 	/*
@@ -177,15 +173,26 @@ class Translator {
 			sprintf( '%s: translating %s - %d text field(s), %s to %s', $label, $type_names, count( $payload ), $run['source_lang'], $run['dest_lang'] )
 		);
 
-		$result = Provider::translate(
-			$payload,
-			$run['source_lang'],
-			$run['dest_lang'],
-			$run['model'],
-			static function ( $message ) use ( $run, $item, $label ) {
-				Runs::log( $run['id'], $item['id'], $label . ': ' . $message );
-			}
-		);
+		// Only block markup and nothing readable in it: nothing to ask the model.
+		if ( empty( $payload ) ) {
+			$result = array(
+				'fields' => array(),
+				'usage'  => array(
+					'prompt_tokens'     => 0,
+					'completion_tokens' => 0,
+				),
+			);
+		} else {
+			$result = Provider::translate(
+				$payload,
+				$run['source_lang'],
+				$run['dest_lang'],
+				$run['model'],
+				static function ( $message ) use ( $run, $item, $label ) {
+					Runs::log( $run['id'], $item['id'], $label . ': ' . $message );
+				}
+			);
+		}
 
 		if ( is_wp_error( $result ) ) {
 			Runs::log( $run['id'], $item['id'], $label . ': model error: ' . $result->get_error_message() );
@@ -201,7 +208,8 @@ class Translator {
 		$usage = $result['usage'];
 		$cost  = Provider::estimate_cost( $usage['prompt_tokens'], $usage['completion_tokens'], $run['input_rate'], $run['output_rate'] );
 
-		$translations = self::guard_placeholders( $run, $item, $result['fields'] );
+		$translations = self::collapse_blocks( $run, $item, $result['fields'] );
+		$translations = self::guard_placeholders( $run, $item, $translations );
 		self::warn_missing_keys( $run, $item, $translations );
 
 		Runs::log(
@@ -220,6 +228,23 @@ class Translator {
 				'cost_usd'          => $cost,
 			)
 		);
+	}
+
+	/**
+	 * Put block-content segments back into the source markup (see Blocks).
+	 *
+	 * @param array $run          Run row.
+	 * @param array $item         Item.
+	 * @param array $translations The model's reply for this item.
+	 * @return array Field key => translated text.
+	 */
+	protected static function collapse_blocks( array $run, array $item, array $translations ) {
+		$warnings     = array();
+		$translations = Fields::collapse( $item['source_post_id'], (array) $item['fields'], $translations, $warnings );
+		foreach ( $warnings as $line ) {
+			Runs::log( $run['id'], $item['id'], self::post_label( $item['source_post_id'] ) . ': block text ' . $line );
+		}
+		return $translations;
 	}
 
 	/**
@@ -665,7 +690,8 @@ class Translator {
 				continue;
 			}
 
-			$translations = self::guard_placeholders( $run, $item, $results[ $key ] );
+			$translations = self::collapse_blocks( $run, $item, $results[ $key ] );
+			$translations = self::guard_placeholders( $run, $item, $translations );
 			self::warn_missing_keys( $run, $item, $translations );
 
 			$share     = $sum > 0 ? $weights[ $id ] / $sum : 0;
