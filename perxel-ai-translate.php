@@ -39,6 +39,11 @@ define( 'PXAT_NAME', 'Perxel AI Translate' );
 define( 'PXAT_DEFAULT_MODEL', 'google/gemini-3.8-flash' );
 
 /**
+ * Model id the Anthropic provider starts on until the site owner sets their own.
+ */
+define( 'PXAT_DEFAULT_ANTHROPIC_MODEL', 'claude-sonnet-5-5' );
+
+/**
  * Completion-token ceiling assumed for a model whose real limit hasn't been
  * fetched yet (the "Test model" button fills the real one in). Bounds how many
  * posts a batched request groups.

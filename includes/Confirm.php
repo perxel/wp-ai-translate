@@ -72,9 +72,9 @@ class Confirm {
 
 		$plan = self::build_plan( $post_ids, $post_type, $config );
 
-		// If the OpenRouter key reports a credit limit, warn when this run's
+		// If the API key reports a credit limit, warn when this run's
 		// estimate would exceed what is left, and block Start once it hits zero.
-		$key_budget    = OpenRouter::key_budget();
+		$key_budget    = Provider::key_budget();
 		$start_blocked = $key_budget && $key_budget['remaining'] <= 0 && $plan['eligible_count'] > 0;
 
 		$vars = array_merge(
@@ -276,7 +276,7 @@ class Confirm {
 		$selected_types = 'full' === $config['data_mode'] ? Fields::DATA_TYPES : $config['custom_types'];
 		$model          = Settings::model();
 
-		$system_prompt_chars = mb_strlen( OpenRouter::build_system_prompt( Settings::get( 'prompt' ), $config['source_lang'], $config['dest_lang'] ) );
+		$system_prompt_chars = mb_strlen( Provider::build_system_prompt( Settings::get( 'prompt' ), $config['source_lang'], $config['dest_lang'] ) );
 
 		$resolution     = self::resolve_source_ids( $post_ids, $post_type, $config['source_lang'] );
 		$rows           = array();
@@ -333,9 +333,9 @@ class Confirm {
 				foreach ( $fields as $field ) {
 					$payload[ $field['key'] ] = Fields::get_value( $source_id, $field );
 				}
-				$estimate      = OpenRouter::estimate_job_tokens( $payload, $system_prompt_chars );
+				$estimate      = Provider::estimate_job_tokens( $payload, $system_prompt_chars );
 				$row_tokens    = $estimate['prompt_tokens'] + $estimate['completion_tokens'];
-				$row_cost      = OpenRouter::estimate_cost( $estimate['prompt_tokens'], $estimate['completion_tokens'], $model['input'], $model['output'] );
+				$row_cost      = Provider::estimate_cost( $estimate['prompt_tokens'], $estimate['completion_tokens'], $model['input'], $model['output'] );
 				$total_prompt += $estimate['prompt_tokens'];
 				$total_output += $estimate['completion_tokens'];
 				$total_cost   += $row_cost;
@@ -449,9 +449,9 @@ class Confirm {
 			return new \WP_Error( 'pxat_no_selection', __( 'No posts selected to translate.', 'perxel-ai-translate' ) );
 		}
 
-		$key_budget = OpenRouter::key_budget();
+		$key_budget = Provider::key_budget();
 		if ( $key_budget && $key_budget['remaining'] <= 0 ) {
-			return new \WP_Error( 'pxat_no_credit', __( 'The API key has reached its OpenRouter spending limit. Top up your account, then try again.', 'perxel-ai-translate' ) );
+			return new \WP_Error( 'pxat_no_credit', __( 'The API key has reached its spending limit. Top up your account, then try again.', 'perxel-ai-translate' ) );
 		}
 
 		$source_lang  = (string) $config['source_lang'];

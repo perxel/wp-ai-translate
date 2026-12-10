@@ -21,7 +21,7 @@
  * @var float  $total_cost_usd
  * @var int    $eligible_count
  * @var array  $type_labels
- * @var array|null $key_budget  OpenRouter::key_budget() - { limit, remaining } or null.
+ * @var array|null $key_budget  Provider::key_budget() - { limit, remaining } or null.
  * @var bool   $start_blocked   Key credit exhausted - Start is disabled.
  */
 
@@ -161,7 +161,7 @@ if ( 0 === $eligible_count ) {
 }
 
 // Key credit gate. Figures stay in USD both sides - it is a direct comparison
-// against the OpenRouter key balance, itself an exact dollar amount.
+// against the key balance, itself an exact dollar amount.
 if ( is_array( $key_budget ) && $eligible_count > 0 ) {
 	if ( $key_budget['remaining'] <= 0 ) {
 		\Perxel_Ai_Translate\Admin::kit(

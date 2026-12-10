@@ -33,8 +33,8 @@ if ( 'needs_setup' === $state ) {
 
 	$rows[] = array(
 		'icon'    => $has_api_key ? 'good' : 'bad',
-		'label'   => __( 'Add your OpenRouter API key', 'perxel-ai-translate' ),
-		'sub'     => esc_html__( 'Translations run through your own OpenRouter account.', 'perxel-ai-translate' ),
+		'label'   => __( 'Add your AI provider API key', 'perxel-ai-translate' ),
+		'sub'     => esc_html__( 'Translations run through your own OpenRouter or Anthropic account.', 'perxel-ai-translate' ),
 		'content' => $has_api_key ? esc_html__( 'Done', 'perxel-ai-translate' ) : '<a class="button button-primary" href="' . esc_url( $settings_url ) . '">' . esc_html__( 'Open Settings', 'perxel-ai-translate' ) . '</a>',
 	);
 

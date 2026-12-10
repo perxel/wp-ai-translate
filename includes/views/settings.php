@@ -17,7 +17,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-use Perxel_Ai_Translate\OpenRouter;
+use Perxel_Ai_Translate\Provider;
 
 
 if ( $updated ) {
@@ -26,7 +26,7 @@ if ( $updated ) {
 	\Perxel_Ai_Translate\Admin::kit( \Perxel_UI::notice( 'success', esc_html__( 'Settings reset to defaults.', 'perxel-ai-translate' ), array( 'dismissible' => true ) ) );
 }
 
-$system_prompt = OpenRouter::build_system_prompt( $settings['prompt'], '{source_lang}', '{dest_lang}' );
+$system_prompt = Provider::build_system_prompt( $settings['prompt'], '{source_lang}', '{dest_lang}' );
 
 $price = static function ( $n ) {
 	return rtrim( rtrim( number_format( (float) $n, 4 ), '0' ), '.' );
@@ -58,6 +58,15 @@ $model_icon = $settings['model_verified'] ? 'good' : 'muted';
 
 $test_button = '<button type="button" class="button" id="pxat-test">' . esc_html__( 'Test', 'perxel-ai-translate' ) . '</button>';
 
+$provider_id    = \Perxel_Ai_Translate\Settings::provider();
+$is_anthropic   = Provider::ANTHROPIC === $provider_id;
+$provider_label = Provider::choices()[ $provider_id ];
+
+$provider_options = '';
+foreach ( Provider::choices() as $pid => $plabel ) {
+	$provider_options .= '<option value="' . esc_attr( $pid ) . '"' . selected( $provider_id, $pid, false ) . '>' . esc_html( $plabel ) . '</option>';
+}
+
 $openrouter_rows = array(
 	array(
 		'label'   => __( 'API key', 'perxel-ai-translate' ),
@@ -69,9 +78,24 @@ $openrouter_rows = array(
 		'label'   => __( 'Model id', 'perxel-ai-translate' ),
 		'icon'    => $model_icon,
 		'sub'     => '<span id="pxat-model-detail">' . $model_detail . '</span>',
-		'content' => '<input type="text" class="pxui-mono" id="pxat-model-id" name="model_id" value="' . esc_attr( $settings['model_id'] ) . '" placeholder="' . esc_attr( PXAT_DEFAULT_MODEL ) . '" />',
+		'content' => '<input type="text" class="pxui-mono" id="pxat-model-id" name="model_id" value="' . esc_attr( $settings['model_id'] ) . '" placeholder="' . esc_attr( $is_anthropic ? PXAT_DEFAULT_ANTHROPIC_MODEL : PXAT_DEFAULT_MODEL ) . '" />',
 	),
 );
+
+// Anthropic has no price list in its API: the rates come from a built-in table
+// and are editable here (USD per 1M tokens). OpenRouter's are fetched by Test.
+if ( $is_anthropic ) {
+	$openrouter_rows[] = array(
+		'label'   => __( 'Input price', 'perxel-ai-translate' ),
+		'sub'     => esc_html__( 'USD per 1M input tokens. Filled from the built-in table when you press Test; change it if Anthropic\'s prices change.', 'perxel-ai-translate' ),
+		'content' => '<input type="number" step="0.01" min="0" id="pxat-model-input" name="model_input" value="' . esc_attr( $model['input'] ) . '" />',
+	);
+	$openrouter_rows[] = array(
+		'label'   => __( 'Output price', 'perxel-ai-translate' ),
+		'sub'     => esc_html__( 'USD per 1M output tokens.', 'perxel-ai-translate' ),
+		'content' => '<input type="number" step="0.01" min="0" id="pxat-model-output" name="model_output" value="' . esc_attr( $model['output'] ) . '" />',
+	);
+}
 
 if ( $benchmark ) {
 	$bench_volume = sprintf(
@@ -96,6 +120,11 @@ if ( $benchmark ) {
 	);
 }
 ?>
+<form id="pxat-provider-form" method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>">
+	<input type="hidden" name="action" value="pxat_set_provider" />
+	<?php wp_nonce_field( 'pxat_set_provider' ); ?>
+</form>
+
 <form id="pxat-settings-form" method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" data-pxui-dirty-guard>
 	<input type="hidden" name="action" value="pxat_save_settings" />
 	<?php wp_nonce_field( 'pxat_save_settings' ); ?>
@@ -103,8 +132,11 @@ if ( $benchmark ) {
 	<input type="hidden" name="api_key_verified" id="pxat-api-key-verified" value="<?php echo esc_attr( $settings['api_key_verified'] ? '1' : '' ); ?>" />
 	<input type="hidden" name="model_verified" id="pxat-model-verified" value="<?php echo esc_attr( $settings['model_verified'] ? '1' : '' ); ?>" />
 	<input type="hidden" name="model_label" id="pxat-model-label" value="<?php echo esc_attr( $settings['model_label'] ); ?>" />
+	<input type="hidden" name="provider" value="<?php echo esc_attr( $provider_id ); ?>" />
+	<?php if ( ! $is_anthropic ) : ?>
 	<input type="hidden" name="model_input" id="pxat-model-input" value="<?php echo esc_attr( $settings['model_input'] ); ?>" />
 	<input type="hidden" name="model_output" id="pxat-model-output" value="<?php echo esc_attr( $settings['model_output'] ); ?>" />
+	<?php endif; ?>
 	<input type="hidden" name="model_context" id="pxat-model-context" value="<?php echo esc_attr( $settings['model_context'] ); ?>" />
 	<input type="hidden" name="model_max_output" id="pxat-model-max-output" value="<?php echo esc_attr( $settings['model_max_output'] ); ?>" />
 
@@ -113,14 +145,31 @@ if ( $benchmark ) {
 		\Perxel_UI::rows(
 			array(
 				array(
-					'title'        => __( 'OpenRouter', 'perxel-ai-translate' ),
-					'title_action' => $test_button,
-					'note'         => sprintf(
-						/* translators: 1: link to openrouter.ai, 2: link to the model list. */
-						esc_html__( 'Get an API key at %1$s and browse model ids at %2$s. You pay OpenRouter directly for usage.', 'perxel-ai-translate' ),
-						'<a href="https://openrouter.ai/" target="_blank" rel="noopener noreferrer">openrouter.ai</a>',
-						'<a href="https://openrouter.ai/models" target="_blank" rel="noopener noreferrer">openrouter.ai/models</a>'
+					'title' => __( 'Provider', 'perxel-ai-translate' ),
+					'rows'  => array(
+						array(
+							'label'   => __( 'AI provider', 'perxel-ai-translate' ),
+							'sub'     => esc_html__( 'Each provider keeps its own key and model. Switching reloads this screen.', 'perxel-ai-translate' ),
+							'content' => '<select id="pxat-provider" name="provider" form="pxat-provider-form">' . $provider_options . '</select>',
+						),
 					),
+				),
+				array(
+					'title'        => $provider_label,
+					'title_action' => $test_button,
+					'note'         => $is_anthropic
+						? sprintf(
+							/* translators: 1: link to the Anthropic console, 2: link to the model list. */
+							esc_html__( 'Get an API key at %1$s and browse model ids at %2$s. You pay Anthropic directly for usage.', 'perxel-ai-translate' ),
+							'<a href="https://console.anthropic.com/" target="_blank" rel="noopener noreferrer">console.anthropic.com</a>',
+							'<a href="https://docs.claude.com/en/docs/about-claude/models/overview" target="_blank" rel="noopener noreferrer">docs.claude.com</a>'
+						)
+						: sprintf(
+							/* translators: 1: link to openrouter.ai, 2: link to the model list. */
+							esc_html__( 'Get an API key at %1$s and browse model ids at %2$s. You pay OpenRouter directly for usage.', 'perxel-ai-translate' ),
+							'<a href="https://openrouter.ai/" target="_blank" rel="noopener noreferrer">openrouter.ai</a>',
+							'<a href="https://openrouter.ai/models" target="_blank" rel="noopener noreferrer">openrouter.ai/models</a>'
+						),
 					'rows'         => $openrouter_rows,
 				),
 				array(
@@ -205,6 +254,7 @@ $lines = array(
 	),
 	sprintf( 'Active languages     %d', $env['lang_count'] ),
 	sprintf( 'Default language     %s', $env['default_lang'] ? $env['default_lang'] : '-' ),
+	sprintf( 'Provider             %s', $env['provider'] ),
 	sprintf( 'API key              %s', $env['api_key_set'] ? ( $env['api_key_ok'] ? 'set, verified' : 'set, not verified' ) : 'NOT SET' ),
 	sprintf( 'Model                %s', $env['model_id'] . ( $env['model_ok'] ? ' (verified)' : ' (not verified)' ) ),
 	sprintf( 'PHP                  %s', $env['php_version'] ),

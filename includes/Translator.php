@@ -8,7 +8,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 /**
  * Runs one item of a translation run end to end: translate the text through
- * OpenRouter, then write everything (text fields, ACF, taxonomy, featured
+ * the AI provider, then write everything (text fields, ACF, taxonomy, featured
  * image) into the WPML destination post. There is no separate "apply" step -
  * a run always writes; review the result in the editor.
  *
@@ -69,7 +69,7 @@ class Translator {
 
 	/**
 	 * Cost for a log line: always the exact USD, plus the dong equivalent on a
-	 * Vietnamese-default site (OpenRouter bills in USD, but that is what the
+	 * Vietnamese-default site (the AI providers bill in USD, but that is what the
 	 * user thinks in).
 	 *
 	 * @param float $usd Cost in USD.
@@ -84,7 +84,7 @@ class Translator {
 	}
 
 	/**
-	 * Subset of $types that need an OpenRouter call - everything except the
+	 * Subset of $types that need a model call - everything except the
 	 * structural-only 'taxonomy' and 'thumbnail'.
 	 *
 	 * @param array $types Type list.
@@ -176,7 +176,7 @@ class Translator {
 			sprintf( '%s: translating %s - %d text field(s), %s to %s', $label, $type_names, count( $payload ), $run['source_lang'], $run['dest_lang'] )
 		);
 
-		$result = OpenRouter::translate(
+		$result = Provider::translate(
 			$payload,
 			$run['source_lang'],
 			$run['dest_lang'],
@@ -198,7 +198,7 @@ class Translator {
 		}
 
 		$usage = $result['usage'];
-		$cost  = OpenRouter::estimate_cost( $usage['prompt_tokens'], $usage['completion_tokens'], $run['input_rate'], $run['output_rate'] );
+		$cost  = Provider::estimate_cost( $usage['prompt_tokens'], $usage['completion_tokens'], $run['input_rate'], $run['output_rate'] );
 
 		self::warn_missing_keys( $run, $item, $result['fields'] );
 
@@ -397,17 +397,17 @@ class Translator {
 			return wp_list_pluck( $free, 'id' );
 		}
 
-		$system_prompt_chars = mb_strlen( OpenRouter::build_batch_system_prompt( Settings::get( 'prompt' ), $run['source_lang'], $run['dest_lang'] ) );
-		$token_budget        = OpenRouter::get_batch_output_budget( $run['max_output'] );
+		$system_prompt_chars = mb_strlen( Provider::build_batch_system_prompt( Settings::get( 'prompt' ), $run['source_lang'], $run['dest_lang'] ) );
+		$token_budget        = Provider::get_batch_output_budget( $run['max_output'] );
 
 		$selected = array();
 		$total    = 0;
 
 		foreach ( $llm as $item ) {
-			if ( count( $selected ) >= OpenRouter::MAX_BATCH_JOBS ) {
+			if ( count( $selected ) >= Provider::MAX_BATCH_JOBS ) {
 				break;
 			}
-			$estimate = OpenRouter::estimate_job_tokens( self::build_payload( $item ), $system_prompt_chars );
+			$estimate = Provider::estimate_job_tokens( self::build_payload( $item ), $system_prompt_chars );
 			if ( $selected && $token_budget > 0 && ( $total + $estimate['completion_tokens'] ) > $token_budget ) {
 				break;
 			}
@@ -420,7 +420,7 @@ class Translator {
 
 	/**
 	 * Translate + write a claimed group of items. Items needing no LLM call are
-	 * resolved directly; the rest go in one OpenRouter batch request; then every
+	 * resolved directly; the rest go in one batch request; then every
 	 * item's write phase runs.
 	 *
 	 * @param array $run   Run row.
@@ -550,7 +550,7 @@ class Translator {
 	}
 
 	/**
-	 * One OpenRouter batch call for $items, returning a raw changes map
+	 * One batch call for $items, returning a raw changes map
 	 * (item id => update array); the caller persists. On a request-level failure
 	 * every item in the group gets a 'error' change with the same message.
 	 *
@@ -585,7 +585,7 @@ class Translator {
 			)
 		);
 
-		$result = OpenRouter::translate_batch(
+		$result = Provider::translate_batch(
 			$payload,
 			$run['source_lang'],
 			$run['dest_lang'],
@@ -610,15 +610,15 @@ class Translator {
 		$results = $result['results'];
 		$usage   = $result['usage'];
 
-		// OpenRouter returns one aggregate usage for the batch - split it across
+		// The provider returns one aggregate usage for the batch - split it across
 		// items proportional to each item's estimated size so the run total
 		// stays exact.
-		$system_prompt_chars = mb_strlen( OpenRouter::build_batch_system_prompt( Settings::get( 'prompt' ), $run['source_lang'], $run['dest_lang'] ) );
+		$system_prompt_chars = mb_strlen( Provider::build_batch_system_prompt( Settings::get( 'prompt' ), $run['source_lang'], $run['dest_lang'] ) );
 
 		$weights = array();
 		$sum     = 0;
 		foreach ( $items as $item ) {
-			$estimate               = OpenRouter::estimate_job_tokens( $job_payloads[ $item['id'] ], $system_prompt_chars );
+			$estimate               = Provider::estimate_job_tokens( $job_payloads[ $item['id'] ], $system_prompt_chars );
 			$weights[ $item['id'] ] = max( 1, $estimate['completion_tokens'] );
 			$sum                   += $weights[ $item['id'] ];
 		}
@@ -647,7 +647,7 @@ class Translator {
 				'prompt_tokens'     => (int) round( $usage['prompt_tokens'] * $share ),
 				'completion_tokens' => (int) round( $usage['completion_tokens'] * $share ),
 			);
-			$cost      = OpenRouter::estimate_cost( $job_usage['prompt_tokens'], $job_usage['completion_tokens'], $run['input_rate'], $run['output_rate'] );
+			$cost      = Provider::estimate_cost( $job_usage['prompt_tokens'], $job_usage['completion_tokens'], $run['input_rate'], $run['output_rate'] );
 
 			Runs::log( $run['id'], $id, sprintf( '%s: translated - batch share %s', $label, self::cost_label( $cost ) ) );
 
