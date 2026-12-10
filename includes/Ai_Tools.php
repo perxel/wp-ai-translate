@@ -457,7 +457,7 @@ class Ai_Tools {
 			if ( $source->ID !== $id ) {
 				$row['source_id'] = $source->ID;
 			}
-			$row['source_modified'] = $source->post_modified_gmt;
+			$row['source_modified'] = gmdate( 'Y-m-d H:i:s', self::modified_time( $source ) );
 			$row['languages']       = array();
 			foreach ( $langs as $code ) {
 				$row['languages'][ $code ] = self::language_state( $source, (string) $code, $default );
@@ -490,14 +490,14 @@ class Ai_Tools {
 			return array( 'state' => 'missing' );
 		}
 
-		$source_time = strtotime( $source->post_modified_gmt . ' UTC' );
+		$source_time = self::modified_time( $source );
 		$done_at     = Runs::last_done_at( $source->ID, $code );
 		if ( '' !== $done_at ) {
 			$basis = 'pat_run';
 			$since = strtotime( get_gmt_from_date( $done_at ) . ' UTC' );
 		} else {
 			$basis = 'post_dates';
-			$since = strtotime( $dest->post_modified_gmt . ' UTC' );
+			$since = self::modified_time( $dest );
 		}
 
 		return array(
@@ -507,6 +507,21 @@ class Ai_Tools {
 			'edit_link' => (string) get_edit_post_link( $dest->ID, 'raw' ),
 			'basis'     => $basis,
 		);
+	}
+
+	/**
+	 * When a post was last modified, as a timestamp. A draft that was never
+	 * saved again has no GMT date (0000-00-00): its site-time date is used.
+	 *
+	 * @param \WP_Post $post Post.
+	 * @return int
+	 */
+	protected static function modified_time( $post ) {
+		$gmt = (string) $post->post_modified_gmt;
+		if ( '' === $gmt || 0 === strpos( $gmt, '0000' ) ) {
+			$gmt = get_gmt_from_date( (string) $post->post_modified );
+		}
+		return (int) strtotime( $gmt . ' UTC' );
 	}
 
 	/**

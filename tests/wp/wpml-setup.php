@@ -22,15 +22,16 @@ if ( ! $sitepress ) {
 	echo "FAIL setup WPML is not loaded\n";
 	return;
 }
-$sitepress->set_default_language( 'en' );
-$sitepress->set_active_languages( array( 'en', 'vi' ) );
+// The setup wizard's own steps (WPML_Installation): language, active languages, finish.
+$setup = wpml_get_setup_instance();
+$setup->finish_step1( 'en' );
+$setup->set_active_languages( array( 'en', 'vi' ) );
+$setup->finish_step3();
+$setup->finish_installation();
 $sitepress->set_setting( 'language_negotiation_type', 1 );
 $sync         = (array) $sitepress->get_setting( 'custom_posts_sync_option', array() );
 $sync['post'] = 1;
 $sync['page'] = 1;
 $sitepress->set_setting( 'custom_posts_sync_option', $sync );
-$sitepress->set_setting( 'setup_complete', 1 );
-$sitepress->set_setting( 'setup_wizard_step', 5 );
-$sitepress->set_setting( 'existing_content_language_verified', 1 );
 $sitepress->save_settings();
 echo "WPML configured\n";

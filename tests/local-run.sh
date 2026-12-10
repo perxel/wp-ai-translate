@@ -41,8 +41,8 @@ compare() {
   if diff -q /tmp/pxat-009-before.csv /tmp/pxat-009-after.csv >/dev/null 2>&1; then echo "ok T plugin list equals the baseline"; else echo "FAIL T plugin list differs"; diff /tmp/pxat-009-before.csv /tmp/pxat-009-after.csv; ok=0; fi
   n=$(dwp db query "SHOW TABLES LIKE 'wp\_icl\_%'" --skip-column-names | grep -c . ); [ "$n" = 0 ] && echo "ok T no icl_* tables" || { echo "FAIL T $n icl_* tables left"; ok=0; }
   n=$(dwp db query "SHOW TABLES LIKE 'wp\_pxat\_%'" --skip-column-names | grep -c . ); [ "$n" = 0 ] && echo "ok T no pxat_* tables" || { echo "FAIL T $n pxat_* tables left"; ok=0; }
-  n=$(dwp db query "SELECT COUNT(*) FROM wp_options WHERE option_name LIKE '%pxat%'" --skip-column-names | tail -1); [ "$n" = 0 ] && echo "ok T no pxat options (transients included)" || { echo "FAIL T $n pxat options left"; ok=0; }
-  n=$(dwp db query "SELECT COUNT(*) FROM wp_posts WHERE post_title LIKE '%pxat-test%'" --skip-column-names | tail -1); [ "$n" = 0 ] && echo "ok T no pxat-test posts" || { echo "FAIL T $n pxat-test posts left"; ok=0; }
+  n=$(dwp db query "SELECT COUNT(1) FROM wp_options WHERE option_name LIKE '%pxat%'" --skip-column-names | tail -1); [ "$n" = 0 ] && echo "ok T no pxat options (transients included)" || { echo "FAIL T $n pxat options left"; ok=0; }
+  n=$(dwp db query "SELECT COUNT(1) FROM wp_posts WHERE post_title LIKE '%pxat-test%'" --skip-column-names | tail -1); [ "$n" = 0 ] && echo "ok T no pxat-test posts" || { echo "FAIL T $n pxat-test posts left"; ok=0; }
   n=$(dwp cron event list --hook=pxat_bg_tick --format=count | tail -1); [ "$n" = 0 ] && echo "ok T no scheduled pxat_bg_tick" || { echo "FAIL T $n pxat_bg_tick events left"; ok=0; }
   [ "$ok" = 1 ]
 }
@@ -62,7 +62,7 @@ teardown() {
   [ "$n" = 0 ] && echo "ok 17 deactivating clears every scheduled pxat_bg_tick" || echo "FAIL 17 $n pxat_bg_tick events after deactivation"
   dwp plugin uninstall perxel-ai-translate
   n=$(dwp db query "SHOW TABLES LIKE 'wp\_pxat\_%'" --skip-column-names | grep -c .)
-  o=$(dwp db query "SELECT COUNT(*) FROM wp_options WHERE option_name LIKE '%pxat%'" --skip-column-names | tail -1)
+  o=$(dwp db query "SELECT COUNT(1) FROM wp_options WHERE option_name LIKE '%pxat%'" --skip-column-names | tail -1)
   [ "$n" = 0 ] && [ "$o" = 0 ] && echo "ok 17 uninstall removes the tables and every pxat option (pxat_bg_state, transients)" || echo "FAIL 17 after uninstall: $n tables, $o options"
   [ -d "$PL/perxel-ai-translate" ] && rm -rf "$PL/perxel-ai-translate"
   [ -d "$T/.pxat-009-aside" ] && mv "$T/.pxat-009-aside" "$PL/perxel-ai-translate"
@@ -93,7 +93,11 @@ echo "$L" | grep -q 'includes/Background.php' && echo "$L" | grep -q 'includes/A
   && echo "ok 18 the zip has Background.php and Ai_Tools.php and no tests/" || echo "FAIL 18 zip contents"
 
 say "Setup"
+# A fresh snapshot each block (an old one would roll back what other plans did since).
+(cd "$T" && cap 120 ddev snapshot --cleanup --name pxat-before-009 -y >/dev/null 2>&1)
 (cd "$T" && cap 900 ddev snapshot --name pxat-before-009) | tail -1
+# The baseline is taken here, inside the lock: other plans change the site between blocks.
+dwp plugin list --format=csv --fields=name,status,version | grep -v '^Warning' > "$BASE"
 trap teardown EXIT
 dwp wp-mcp tools --user=phucbm >/dev/null && echo "ok setup wp wp-mcp tools runs" || echo "FAIL setup wp wp-mcp tools (mid-edit?)"
 mkdir -p "$TD" && cp -R "$W/tests/wp" "$TD/"
