@@ -202,6 +202,41 @@ class Cli {
 	}
 
 	/**
+	 * Run one chunk of a background run (started by an AI client) now.
+	 *
+	 * The same work a WP-Cron tick does. For hosts with a system cron, or to
+	 * push a run along by hand. Prints what each tick did: done, more,
+	 * yielded (a browser is driving it), locked (another tick is), capped
+	 * (stopped at its cost limit) or paused.
+	 *
+	 * ## OPTIONS
+	 *
+	 * [--run=<id>]
+	 * : One run. Default: every unfinished background run.
+	 *
+	 * ## EXAMPLES
+	 *
+	 *     wp perxel-ai-translate tick
+	 *     wp perxel-ai-translate tick --run=12
+	 *
+	 * @param array $args       Positional args (none).
+	 * @param array $assoc_args Flags.
+	 */
+	public function tick( $args, $assoc_args ) {
+		unset( $args );
+		$ids = isset( $assoc_args['run'] ) ? array( absint( $assoc_args['run'] ) ) : Runs::unfinished_ids( 'ai' );
+		if ( ! $ids ) {
+			\WP_CLI::log( 'No unfinished background run.' );
+			return;
+		}
+		foreach ( $ids as $run_id ) {
+			$result = Background::tick( $run_id );
+			$c      = Runs::counts( $run_id );
+			\WP_CLI::log( sprintf( 'Run #%d: %s (%d done, %d pending, $%.4f)', $run_id, $result, $c['done'], $c['pending'] + $c['translating'], $c['cost_usd'] ) );
+		}
+	}
+
+	/**
 	 * List the latest runs with their cost.
 	 *
 	 * ## OPTIONS

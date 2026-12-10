@@ -352,15 +352,24 @@ class Progress {
 		$run_id = $run['id'];
 		$worker = wp_generate_uuid4();
 
+		// The background runner yields to this screen while it drives the run.
+		Background::browser_seen( $run_id );
+
 		if ( $run['batched'] ) {
 			$pending_ids   = Runs::peek_pending_ids( $run_id, Provider::MAX_BATCH_JOBS );
 			$pending_items = array_filter( array_map( array( 'Perxel_Ai_Translate\Runs', 'item' ), $pending_ids ) );
 			$group_ids     = Translator::select_batch_ids( $pending_items, $run );
-			$claimed       = Runs::claim_ids( $run_id, $worker, $group_ids );
 		} else {
-			$pending_ids = Runs::peek_pending_ids( $run_id, 1 );
-			$claimed     = Runs::claim_ids( $run_id, $worker, $pending_ids );
+			$group_ids = Runs::peek_pending_ids( $run_id, 1 );
 		}
+
+		// A run with a cost cap (started by an AI client) stops at it here too.
+		if ( $group_ids && Background::over_cap( $run, $group_ids ) ) {
+			Background::stop_capped( $run );
+			wp_send_json_success( self::payload( $run_id ) );
+		}
+
+		$claimed = Runs::claim_ids( $run_id, $worker, $group_ids );
 
 		if ( empty( $claimed ) ) {
 			// Nothing to claim. The payload's phase says why - 'complete' when

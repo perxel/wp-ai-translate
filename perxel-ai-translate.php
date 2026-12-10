@@ -87,6 +87,7 @@ if ( is_readable( PXAT_DIR . '/vendor/perxel-ui/loader.php' ) ) {
 }
 
 register_activation_hook( __FILE__, array( 'Perxel_Ai_Translate\Plugin', 'activate' ) );
+register_deactivation_hook( __FILE__, array( 'Perxel_Ai_Translate\Plugin', 'deactivate' ) );
 
 /**
  * WPML is a regular plugin, so it has not loaded yet on plugins_loaded's early

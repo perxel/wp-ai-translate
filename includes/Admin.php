@@ -549,7 +549,7 @@ class Admin {
 
 		$run = $run_id ? Runs::get( $run_id ) : null;
 		if ( $run ) {
-			Runs::cancel( $run_id, __( 'Run cancelled.', 'perxel-ai-translate' ) );
+			Background::cancel( $run_id );
 		}
 
 		// Cancelling ends the run; History is where ended runs live (the run

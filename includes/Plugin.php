@@ -44,6 +44,8 @@ class Plugin {
 		( new BulkAction() )->register();
 		( new AdminBar() )->register();
 
+		Background::register();
+
 		if ( defined( 'WP_CLI' ) && WP_CLI ) {
 			\WP_CLI::add_command( 'perxel-ai-translate', Cli::class );
 		}
@@ -54,5 +56,12 @@ class Plugin {
 	 */
 	public static function activate() {
 		Db::install();
+	}
+
+	/**
+	 * Deactivation: no background tick stays scheduled.
+	 */
+	public static function deactivate() {
+		Background::clear_all();
 	}
 }
