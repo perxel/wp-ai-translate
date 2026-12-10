@@ -41,6 +41,7 @@ class Translator {
 			'content'   => __( 'Content', 'perxel-ai-translate' ),
 			'acf'       => 'ACF',
 			'rankmath'  => 'Rank Math',
+			'yoast'     => 'Yoast SEO',
 			'taxonomy'  => __( 'Taxonomy', 'perxel-ai-translate' ),
 			'thumbnail' => __( 'Featured image', 'perxel-ai-translate' ),
 		);
@@ -200,7 +201,8 @@ class Translator {
 		$usage = $result['usage'];
 		$cost  = Provider::estimate_cost( $usage['prompt_tokens'], $usage['completion_tokens'], $run['input_rate'], $run['output_rate'] );
 
-		self::warn_missing_keys( $run, $item, $result['fields'] );
+		$translations = self::guard_placeholders( $run, $item, $result['fields'] );
+		self::warn_missing_keys( $run, $item, $translations );
 
 		Runs::log(
 			$run['id'],
@@ -212,12 +214,36 @@ class Translator {
 			$item['id'],
 			array(
 				'error_message'     => null,
-				'preview'           => $result['fields'],
+				'preview'           => $translations,
 				'prompt_tokens'     => $usage['prompt_tokens'],
 				'completion_tokens' => $usage['completion_tokens'],
 				'cost_usd'          => $cost,
 			)
 		);
+	}
+
+	/**
+	 * Yoast's %%variable%% placeholders must come back exactly as they went in:
+	 * when a translated Yoast field lost or changed one, keep that field's
+	 * source text instead (a Vietnamese title beats a broken variable).
+	 *
+	 * @param array $run          Run row.
+	 * @param array $item         Item.
+	 * @param array $translations Field key => translated text.
+	 * @return array The translations, with offending Yoast fields reset to their source.
+	 */
+	protected static function guard_placeholders( array $run, array $item, array $translations ) {
+		foreach ( (array) $item['fields'] as $field ) {
+			if ( ! in_array( $field['source'], array( 'yoast', 'yoast_term' ), true ) || ! isset( $translations[ $field['key'] ] ) ) {
+				continue;
+			}
+			$source = Fields::get_value( $item['source_post_id'], $field );
+			if ( ! Fields::placeholders_intact( $source, (string) $translations[ $field['key'] ] ) ) {
+				Runs::log( $run['id'], $item['id'], self::post_label( $item['source_post_id'] ) . ': ' . $field['key'] . ' lost a %%placeholder%% in translation, keeping the source text' );
+				$translations[ $field['key'] ] = $source;
+			}
+		}
+		return $translations;
 	}
 
 	protected static function warn_missing_keys( array $run, array $item, array $translations ) {
@@ -639,7 +665,7 @@ class Translator {
 				continue;
 			}
 
-			$translations = $results[ $key ];
+			$translations = self::guard_placeholders( $run, $item, $results[ $key ] );
 			self::warn_missing_keys( $run, $item, $translations );
 
 			$share     = $sum > 0 ? $weights[ $id ] / $sum : 0;
@@ -702,6 +728,9 @@ class Translator {
 			case 'rankmath':
 				return self::apply_text_field_group( self::field_defs_for_type( $fields, 'rankmath' ), $dest_post_id, $translations, $strict );
 
+			case 'yoast':
+				return self::apply_yoast( $fields, $run['dest_lang'], $dest_post_id, $translations, $strict );
+
 			case 'acf':
 				$text_result       = self::apply_text_field_group( self::field_defs_for_type( $fields, 'acf' ), $dest_post_id, $translations, $strict );
 				$structural_result = PostSync::sync_acf( $item['source_post_id'], $dest_post_id, $strict );
@@ -758,8 +787,80 @@ class Translator {
 						}
 					)
 				);
+			case 'yoast':
+				return array_values(
+					array_filter(
+						$fields,
+						static function ( $field ) {
+							return in_array( $field['source'], array( 'yoast', 'yoast_term' ), true );
+						}
+					)
+				);
 		}
 		return array();
+	}
+
+	/**
+	 * 'yoast' data type: the post's own Yoast meta goes through the generic text
+	 * writer; each term's Yoast meta is written to that term's translation in
+	 * the destination language (terms with no translation are left alone).
+	 *
+	 * @param array  $fields       Item fields.
+	 * @param string $dest_lang    Destination language.
+	 * @param int    $dest_post_id Destination post id.
+	 * @param array  $translations Preview map.
+	 * @param bool   $strict       Custom mode.
+	 * @return array{success:bool, message:?string}
+	 */
+	protected static function apply_yoast( array $fields, $dest_lang, $dest_post_id, array $translations, $strict ) {
+		$defs  = self::field_defs_for_type( $fields, 'yoast' );
+		$post  = array_values(
+			array_filter(
+				$defs,
+				static function ( $field ) {
+					return 'yoast' === $field['source'];
+				}
+			)
+		);
+		$terms = array_values(
+			array_filter(
+				$defs,
+				static function ( $field ) {
+					return 'yoast_term' === $field['source'];
+				}
+			)
+		);
+
+		$result = self::apply_text_field_group( $post, $dest_post_id, $translations, $strict );
+
+		$skipped = array();
+		foreach ( $terms as $field ) {
+			if ( empty( $translations[ $field['key'] ] ) ) {
+				continue;
+			}
+			$dest_term = Wpml::get_object_id( $field['term_id'], $field['taxonomy'], $dest_lang, false );
+			if ( ! $dest_term || (int) $dest_term === (int) $field['term_id'] ) {
+				$skipped[ $field['term_id'] ] = true;
+				continue;
+			}
+			Fields::set_yoast_term_meta( $dest_term, $field['taxonomy'], $field['term_meta'], $translations[ $field['key'] ] );
+		}
+
+		// Yoast builds its front-end data from an indexable that is refreshed when
+		// the post is saved; the meta above was written after the post's own save.
+		if ( $post && defined( 'WPSEO_VERSION' ) ) {
+			wp_update_post( array( 'ID' => $dest_post_id ) );
+		}
+
+		if ( $skipped ) {
+			$note = sprintf( 'No %s translation for term(s) %s - their Yoast meta was not written.', $dest_lang, implode( ', ', array_keys( $skipped ) ) );
+			return array(
+				'success' => $result['success'],
+				'message' => trim( (string) $result['message'] . ' ' . $note ),
+			);
+		}
+
+		return $result;
 	}
 
 	/**

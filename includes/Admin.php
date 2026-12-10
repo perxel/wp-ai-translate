@@ -705,6 +705,7 @@ class Admin {
 			'max_execution' => (int) ini_get( 'max_execution_time' ),
 			'acf'           => class_exists( 'ACF' ) || function_exists( 'get_field' ),
 			'rankmath'      => defined( 'RANK_MATH_VERSION' ),
+			'yoast'         => defined( 'WPSEO_VERSION' ),
 		);
 	}
 
@@ -718,10 +719,11 @@ class Admin {
 	 * @return array[] Each: [ name, tested (string), active (bool), version (string), note ].
 	 */
 	public static function compatibility() {
-		$acf_active = class_exists( 'ACF' ) || function_exists( 'get_field' );
-		$rm_active  = defined( 'RANK_MATH_VERSION' );
-		$rmp_active = defined( 'RANK_MATH_PRO_VERSION' );
-		$vc_active  = defined( 'WPB_VC_VERSION' );
+		$acf_active   = class_exists( 'ACF' ) || function_exists( 'get_field' );
+		$rm_active    = defined( 'RANK_MATH_VERSION' );
+		$rmp_active   = defined( 'RANK_MATH_PRO_VERSION' );
+		$vc_active    = defined( 'WPB_VC_VERSION' );
+		$yoast_active = defined( 'WPSEO_VERSION' );
 
 		return array(
 			array(
@@ -744,6 +746,13 @@ class Admin {
 				'active'  => $rmp_active,
 				'version' => $rmp_active ? RANK_MATH_PRO_VERSION : '',
 				'note'    => __( 'Runs alongside the Pro add-on; the same Rank Math meta fields are translated.', 'perxel-ai-translate' ),
+			),
+			array(
+				'name'    => __( 'Yoast SEO', 'perxel-ai-translate' ),
+				'tested'  => '29.0',
+				'active'  => $yoast_active,
+				'version' => $yoast_active ? WPSEO_VERSION : '',
+				'note'    => __( 'SEO title, meta description, focus keyword and social meta of posts and terms. %%placeholders%% are kept.', 'perxel-ai-translate' ),
 			),
 			array(
 				'name'    => __( 'WPBakery Page Builder', 'perxel-ai-translate' ),

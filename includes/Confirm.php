@@ -27,6 +27,7 @@ class Confirm {
 		'content'   => 'Excerpt & Content',
 		'acf'       => 'ACF',
 		'rankmath'  => 'Rank Math SEO',
+		'yoast'     => 'Yoast SEO',
 		'taxonomy'  => 'Taxonomy',
 		'thumbnail' => 'Featured image',
 	);
@@ -173,6 +174,7 @@ class Confirm {
 			'content'   => __( 'Excerpt & Content', 'perxel-ai-translate' ),
 			'acf'       => __( 'ACF', 'perxel-ai-translate' ),
 			'rankmath'  => __( 'Rank Math SEO', 'perxel-ai-translate' ),
+			'yoast'     => __( 'Yoast SEO', 'perxel-ai-translate' ),
 			'taxonomy'  => __( 'Taxonomy', 'perxel-ai-translate' ),
 			'thumbnail' => __( 'Featured image', 'perxel-ai-translate' ),
 		);

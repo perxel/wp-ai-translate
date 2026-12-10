@@ -29,10 +29,32 @@ class Fields {
 		'rank_math_twitter_description',
 	);
 
+	// Yoast SEO's post meta (a title or description may hold %%variable%% placeholders).
+	const YOAST_KEYS = array(
+		'_yoast_wpseo_title',
+		'_yoast_wpseo_metadesc',
+		'_yoast_wpseo_focuskw',
+		'_yoast_wpseo_opengraph-title',
+		'_yoast_wpseo_opengraph-description',
+		'_yoast_wpseo_twitter-title',
+		'_yoast_wpseo_twitter-description',
+	);
+
+	// Yoast SEO's term meta, stored in the `wpseo_taxonomy_meta` option.
+	const YOAST_TERM_KEYS = array(
+		'wpseo_title',
+		'wpseo_desc',
+		'wpseo_focuskw',
+		'wpseo_opengraph-title',
+		'wpseo_opengraph-description',
+		'wpseo_twitter-title',
+		'wpseo_twitter-description',
+	);
+
 	// The "Data to process" checklist on the confirm page, and the granular
 	// per-type apply functions in Translator / PostSync. 'taxonomy' and
 	// 'thumbnail' contribute no LLM field defs at all - both are structural.
-	const DATA_TYPES = array( 'title', 'content', 'acf', 'rankmath', 'taxonomy', 'thumbnail' );
+	const DATA_TYPES = array( 'title', 'content', 'acf', 'rankmath', 'yoast', 'taxonomy', 'thumbnail' );
 
 	public static function get_title_field_defs() {
 		return array(
@@ -260,12 +282,117 @@ class Fields {
 		return $defs;
 	}
 
+	/**
+	 * Yoast SEO's title / description / focus keyword / social meta of the post
+	 * (when not empty), plus the same meta of the terms the post is in. Term
+	 * fields are keyed `yoast_term:{taxonomy}:{term_id}:{meta key}`.
+	 *
+	 * @param int $post_id Source post ID.
+	 * @return array
+	 */
+	public static function get_yoast_field_defs( $post_id ) {
+		$defs = array();
+
+		if ( ! defined( 'WPSEO_VERSION' ) ) {
+			return $defs;
+		}
+
+		foreach ( self::YOAST_KEYS as $key ) {
+			$value = get_post_meta( $post_id, $key, true );
+			if ( '' === $value || false === $value ) {
+				continue;
+			}
+			$defs[] = array(
+				'key'    => $key,
+				'source' => 'yoast',
+			);
+		}
+
+		$post = get_post( $post_id );
+		if ( ! $post ) {
+			return $defs;
+		}
+
+		$meta = get_option( 'wpseo_taxonomy_meta', array() );
+		foreach ( get_object_taxonomies( $post->post_type ) as $taxonomy ) {
+			if ( empty( $meta[ $taxonomy ] ) || ! is_array( $meta[ $taxonomy ] ) ) {
+				continue;
+			}
+			$term_ids = wp_get_object_terms( $post_id, $taxonomy, array( 'fields' => 'ids' ) );
+			if ( is_wp_error( $term_ids ) ) {
+				continue;
+			}
+			foreach ( $term_ids as $term_id ) {
+				foreach ( self::YOAST_TERM_KEYS as $key ) {
+					if ( isset( $meta[ $taxonomy ][ $term_id ][ $key ] ) && '' !== trim( (string) $meta[ $taxonomy ][ $term_id ][ $key ] ) ) {
+						$defs[] = array(
+							'key'       => sprintf( 'yoast_term:%s:%d:%s', $taxonomy, $term_id, $key ),
+							'source'    => 'yoast_term',
+							'taxonomy'  => $taxonomy,
+							'term_id'   => (int) $term_id,
+							'term_meta' => $key,
+						);
+					}
+				}
+			}
+		}
+
+		return $defs;
+	}
+
+	/**
+	 * Yoast's %%variable%% placeholders in a string, sorted.
+	 *
+	 * @param string $text Text.
+	 * @return string[]
+	 */
+	public static function placeholders( $text ) {
+		preg_match_all( '/%%[A-Za-z0-9_\-]+(?:\([^)%]*\))?%%/', (string) $text, $m );
+		$found = $m[0];
+		sort( $found );
+		return $found;
+	}
+
+	/**
+	 * Whether a translation kept every %%placeholder%% of its source, no more, no fewer.
+	 *
+	 * @param string $source      Source text.
+	 * @param string $translation Translated text.
+	 * @return bool
+	 */
+	public static function placeholders_intact( $source, $translation ) {
+		return self::placeholders( $source ) === self::placeholders( $translation );
+	}
+
+	/**
+	 * Write one Yoast term meta value into the `wpseo_taxonomy_meta` option.
+	 *
+	 * @param int    $term_id  Term ID.
+	 * @param string $taxonomy Taxonomy.
+	 * @param string $key      One of YOAST_TERM_KEYS.
+	 * @param string $value    Value.
+	 */
+	public static function set_yoast_term_meta( $term_id, $taxonomy, $key, $value ) {
+		if ( class_exists( 'WPSEO_Taxonomy_Meta' ) && method_exists( 'WPSEO_Taxonomy_Meta', 'set_value' ) ) {
+			\WPSEO_Taxonomy_Meta::set_value( $key, $value, $term_id, $taxonomy );
+			return;
+		}
+
+		$meta = get_option( 'wpseo_taxonomy_meta', array() );
+		if ( ! is_array( $meta ) ) {
+			$meta = array();
+		}
+		$meta[ $taxonomy ][ $term_id ][ $key ] = $value;
+		update_option( 'wpseo_taxonomy_meta', $meta );
+	}
+
 	public static function get_translatable_field_defs( $source_post_id ) {
 		return array_merge(
 			self::get_title_field_defs(),
 			self::get_content_field_defs(),
 			self::get_acf_field_defs( $source_post_id ),
-			self::get_rankmath_field_defs( $source_post_id )
+			self::get_rankmath_field_defs( $source_post_id ),
+			self::get_yoast_field_defs( $source_post_id )
 		);
 	}
 
@@ -287,6 +414,8 @@ class Fields {
 				return self::get_acf_field_defs( $source_post_id );
 			case 'rankmath':
 				return self::get_rankmath_field_defs( $source_post_id );
+			case 'yoast':
+				return self::get_yoast_field_defs( $source_post_id );
 			case 'taxonomy':
 			case 'thumbnail':
 				return array();
@@ -316,7 +445,12 @@ class Fields {
 				return is_string( $value ) ? $value : ( $value ? (string) $value : '' );
 
 			case 'rankmath':
+			case 'yoast':
 				return (string) get_post_meta( $post_id, $field['key'], true );
+
+			case 'yoast_term':
+				$meta = get_option( 'wpseo_taxonomy_meta', array() );
+				return (string) ( $meta[ $field['taxonomy'] ][ $field['term_id'] ][ $field['term_meta'] ] ?? '' );
 		}
 
 		return '';
@@ -325,10 +459,12 @@ class Fields {
 	public static function set_value( $post_id, array $field, $value ) {
 		switch ( $field['source'] ) {
 			case 'core':
+				// wp_update_post() expects slashed data (it unslashes): without this the
+				// backslashes in block JSON (\u0022) would be stripped.
 				wp_update_post(
 					array(
 						'ID'          => $post_id,
-						$field['key'] => $value,
+						$field['key'] => wp_slash( $value ),
 					)
 				);
 				break;
@@ -354,7 +490,14 @@ class Fields {
 				break;
 
 			case 'rankmath':
-				update_post_meta( $post_id, $field['key'], $value );
+			case 'yoast':
+				// Meta writes expect slashed data.
+				update_post_meta( $post_id, $field['key'], wp_slash( $value ) );
+				break;
+
+			case 'yoast_term':
+				// A term meta value is written for the destination language's own term.
+				// $post_id is not used; see Translator::apply_type().
 				break;
 		}
 	}
