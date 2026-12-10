@@ -188,8 +188,31 @@ class Progress {
 			'done'        => __( 'Done', 'perxel-ai-translate' ),
 			'error'       => __( 'Error', 'perxel-ai-translate' ),
 			'skipped'     => __( 'Skipped', 'perxel-ai-translate' ),
+			// Run statuses.
+			'running'     => __( 'Running', 'perxel-ai-translate' ),
+			'stopped'     => __( 'Stopped', 'perxel-ai-translate' ),
+			'paused'      => __( 'Paused', 'perxel-ai-translate' ),
 		);
 		return $labels[ $status ] ?? $status;
+	}
+
+	/**
+	 * Why a run stopped or paused, in words ('' when it didn't).
+	 *
+	 * @param array $run Run row.
+	 * @return string
+	 */
+	public static function stop_label( array $run ) {
+		$reasons = array(
+			'max_cost' => __( 'stopped at its cost limit', 'perxel-ai-translate' ),
+			'errors'   => __( 'paused after 3 failed posts in a row', 'perxel-ai-translate' ),
+			'user'     => __( 'paused: the user who started it can no longer run translations', 'perxel-ai-translate' ),
+		);
+		$reason  = (string) ( $run['stop_reason'] ?? '' );
+		if ( isset( $reasons[ $reason ] ) ) {
+			return $reasons[ $reason ];
+		}
+		return 'paused' === ( $run['status'] ?? '' ) ? __( 'paused', 'perxel-ai-translate' ) : '';
 	}
 
 	public static function render_status_cell( array $item ) {

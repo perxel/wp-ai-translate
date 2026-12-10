@@ -34,15 +34,9 @@ class Plugin {
 	}
 
 	public function boot() {
-		// Runs for every admin request including admin-ajax; cheap option read.
-		add_action(
-			'init',
-			static function () {
-				if ( is_admin() ) {
-					Db::maybe_upgrade();
-				}
-			}
-		);
+		// Cheap option read. Every request, not only admin ones: background
+		// runs (WP-Cron), WP-CLI and REST/MCP calls write the new columns too.
+		add_action( 'init', array( Db::class, 'maybe_upgrade' ) );
 
 		$this->admin = new Admin();
 		$this->admin->register();

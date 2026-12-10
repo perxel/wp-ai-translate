@@ -131,6 +131,11 @@ class RunsListTable extends \WP_List_Table {
 				$issues[] = '<span class="pxat-inline-warning">' . esc_html( $warnings_phrase ) . '</span>';
 			}
 
+			$stop = Progress::stop_label( $run );
+			if ( '' !== $stop ) {
+				$issues[] = '<span class="pxat-inline-warning">' . esc_html( ucfirst( $stop ) ) . '</span>';
+			}
+
 			$scope = 'custom' === $run['data_mode']
 				? sprintf(
 					/* translators: %s: comma-separated data type labels. */

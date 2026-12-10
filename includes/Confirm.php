@@ -234,7 +234,7 @@ class Confirm {
 	 * @param string $source_lang Source language.
 	 * @return array{resolved:int[], unresolved:int[]}
 	 */
-	protected static function resolve_source_ids( array $post_ids, $post_type, $source_lang ) {
+	public static function resolve_source_ids( array $post_ids, $post_type, $source_lang ) {
 		$resolved   = array();
 		$unresolved = array();
 		$seen       = array();
@@ -440,7 +440,9 @@ class Confirm {
 	 *
 	 * @param int[]  $post_ids  Selected post ids.
 	 * @param string $post_type Post type slug.
-	 * @param array  $config    source_lang, dest_lang, data_mode, custom_types, batched.
+	 * @param array  $config    source_lang, dest_lang, data_mode, custom_types, batched;
+	 *                          optional origin (ui / cli / ai, default ui) and max_cost
+	 *                          (USD, the background runner's cap; default 0 = none).
 	 * @return int|\WP_Error New run id, or an error describing why nothing was created.
 	 */
 	public static function create_run( array $post_ids, $post_type, array $config ) {
@@ -472,6 +474,9 @@ class Confirm {
 
 		$resolution = self::resolve_source_ids( $post_ids, $post_type, $source_lang );
 		$items      = array();
+
+		// Each item's estimate, as build_plan() makes it: the cost cap is checked against it.
+		$prompt_chars = mb_strlen( Provider::build_system_prompt( Settings::get( 'prompt' ), $source_lang, $dest_lang ) );
 
 		foreach ( $resolution['unresolved'] as $selected_id ) {
 			$items[] = array(
@@ -528,6 +533,12 @@ class Confirm {
 				$before[ $field['key'] ] = Fields::get_value( $before_post, $field );
 			}
 
+			$est_cost = 0.0;
+			if ( ! empty( $fields ) ) {
+				$estimate = Provider::estimate_job_tokens( Fields::payload_for( $source_id, $fields ), $prompt_chars );
+				$est_cost = Provider::estimate_cost( $estimate['prompt_tokens'], $estimate['completion_tokens'], $model['input'], $model['output'] );
+			}
+
 			$items[] = array(
 				'source_post_id' => $source_id,
 				'dest_post_id'   => $existing ? (int) $existing : 0,
@@ -536,6 +547,7 @@ class Confirm {
 				'status'         => 'pending',
 				'fields'         => $fields,
 				'before'         => $before,
+				'est_cost'       => $est_cost,
 			);
 		}
 
@@ -572,6 +584,8 @@ class Confirm {
 				'data_mode'    => $data_mode,
 				'custom_types' => $custom_types,
 				'batched'      => $use_batch,
+				'origin'       => (string) ( $config['origin'] ?? 'ui' ),
+				'max_cost'     => (float) ( $config['max_cost'] ?? 0 ),
 			)
 		);
 		Runs::add_items( $run_id, $items );

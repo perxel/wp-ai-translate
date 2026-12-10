@@ -131,6 +131,7 @@ class Cli {
 			'data_mode'    => 'full',
 			'custom_types' => array(),
 			'batched'      => null === $batch ? Settings::batched() : $batch > 1,
+			'origin'       => 'cli',
 		);
 
 		$model = Settings::model();

@@ -549,18 +549,7 @@ class Admin {
 
 		$run = $run_id ? Runs::get( $run_id ) : null;
 		if ( $run ) {
-			global $wpdb;
-			$wpdb->query( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-				$wpdb->prepare(
-					"UPDATE %i SET status = 'skipped', error_message = %s, updated_at = %s
-					 WHERE run_id = %d AND status IN ('pending','translating')",
-					Db::items(),
-					__( 'Run cancelled.', 'perxel-ai-translate' ),
-					current_time( 'mysql' ),
-					$run_id
-				)
-			);
-			Runs::set_status( $run_id, 'stopped' );
+			Runs::cancel( $run_id, __( 'Run cancelled.', 'perxel-ai-translate' ) );
 		}
 
 		// Cancelling ends the run; History is where ended runs live (the run
