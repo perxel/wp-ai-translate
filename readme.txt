@@ -4,7 +4,7 @@ Tags: translation, wpml, multilingual, ai, anthropic
 Requires at least: 6.2
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 0.0.29
+Stable tag: 0.0.30
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -131,6 +131,14 @@ Deleting the plugin removes its settings and those tables. Translations already 
 4. History - every run with its languages, model, post count, warnings or errors, word volume and cost.
 
 == Changelog ==
+
+= 0.0.30 =
+This release also brings 0.0.28 and 0.0.29 (below), which were not published on their own.
+
+* New: **works with Perxel WP MCP** - AI assistants connected to the site can list its languages, see which posts are missing, translated or outdated, estimate a translation's cost, and (administrators only, switched off until turned on) start, follow, cancel and resume translations, always under a spending limit in USD.
+* New: **background runs** - a translation started by an AI assistant runs in short WP-Cron steps with no browser open, stops at its cost limit and pauses after repeated failures. `wp perxel-ai-translate tick` moves them along now.
+* The cost estimate of each post (and term) is stored with the run, so a run's cost limit is checked before each step.
+* Fixed: edit links stay right when WPML's link filter fails on Perxel WP MCP's short addresses.
 
 = 0.0.29 =
 * New: **taxonomy terms are translated** - name, slug, description and Yoast term meta - for the terms of the posts in a run, as items of the same run (batched, cost counted), joined to the source term through WPML. `wp perxel-ai-translate terms --lang= [--taxonomy=] [--dry-run]` does whole taxonomies.
