@@ -4,7 +4,7 @@ Tags: translation, wpml, multilingual, ai, anthropic
 Requires at least: 6.2
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 0.0.30
+Stable tag: 0.0.31
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -131,6 +131,11 @@ Deleting the plugin removes its settings and those tables. Translations already 
 4. History - every run with its languages, model, post count, warnings or errors, word volume and cost.
 
 == Changelog ==
+
+= 0.0.31 =
+* Fixed: an image's **alt and title** were translated only in the block's settings, not in the `<img>` itself, so visitors saw the source-language alt text and the block editor marked the image "invalid content". Both copies now get the same translation.
+* Fixed: **internal links inside a block's text setting** (Nectar's `content`, where quotes are stored as `\u0022`) were left pointing at the source-language page while the HTML copy was changed, which also made the editor reject the block.
+* Fixed: a text that ends in a space keeps it after translation, so a block's settings and HTML copies stay equal.
 
 = 0.0.30 =
 This release also brings 0.0.28 and 0.0.29 (below), which were not published on their own.

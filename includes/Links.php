@@ -56,7 +56,8 @@ class Links {
 		$count               = 0;
 		list( $content, $n ) = self::swap( $content, $abs, '' );
 		$count              += $n;
-		list( $content, $n ) = self::swap( $content, $rel, '(?<=["\'(])' );
+		// Relative URLs follow a quote: plain, or JSON-escaped inside a block attribute (`\u0022`, as in Nectar's `content`).
+		list( $content, $n ) = self::swap( $content, $rel, '(?<=["\'(]|\\\\u0022|\\\\u0027)' );
 		$count              += $n;
 
 		return array( $content, $count );

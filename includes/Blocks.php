@@ -12,11 +12,12 @@ if ( ! defined( 'ABSPATH' ) ) {
  *
  * Only readable text goes to the model, as an ordered map of short segments.
  * Block comments, their JSON, every HTML tag and attribute stay exactly where
- * they are and are never sent, so they come back byte for byte. Two places
+ * they are and are never sent, so they come back byte for byte. Three places
  * hold visible copy and are translated in place:
  *
  *  - text between the HTML tags (runs of text and inline tags like <strong>
  *    are one segment, so a sentence is translated whole);
+ *  - `alt` and `title` attribute values of the other tags (an <img>);
  *  - string values inside a block's JSON that are visible copy: Nectar's
  *    `content`, button `text`, image `alt` / `title`, screen-reader text, and
  *    the text fields of SCF/ACF blocks (`data`). Replacing one swaps just that
@@ -86,7 +87,9 @@ class Blocks {
 			$text   = $source;
 
 			if ( isset( $translations[ $key ] ) && is_string( $translations[ $key ] ) && '' !== trim( $translations[ $key ] ) ) {
-				$candidate = trim( $translations[ $key ] );
+				// Keep the source's outer spaces (a JSON copy can end in one its HTML twin keeps outside the text).
+				preg_match( '/^(\s*).*?(\s*)$/su', $source, $ws );
+				$candidate = $ws[1] . trim( $translations[ $key ] ) . $ws[2];
 				if ( self::tags( $candidate ) === self::tags( $source ) ) {
 					$text = $candidate;
 				} else {
@@ -96,8 +99,15 @@ class Blocks {
 				$warnings[ $key ] = sprintf( '%s: no translation returned, kept the source', $key );
 			}
 
-			// Unchanged text goes back as the original bytes.
-			$out .= ( $text === $source && isset( $part['orig'] ) ) ? $part['orig'] : ( 'json' === $part['enc'] ? self::json_token( $text ) : $text );
+			if ( $text === $source && isset( $part['orig'] ) ) {
+				$out .= $part['orig']; // Unchanged text goes back as the original bytes.
+			} elseif ( 'json' === $part['enc'] ) {
+				$out .= self::json_token( $text );
+			} elseif ( 'attr' === $part['enc'] ) {
+				$out .= self::attr_token( $text, $part['q'] );
+			} else {
+				$out .= $text;
+			}
 		}
 
 		return $out;
@@ -259,7 +269,7 @@ class Blocks {
 			}
 
 			$flush();
-			$raw( $piece );
+			self::tag_parts( $piece, $raw, $register, $parts );
 
 			if ( ! $closing && in_array( $name, self::SKIP_TAGS, true ) && '/>' !== substr( $piece, -2 ) ) {
 				$skip = $name;
@@ -267,6 +277,57 @@ class Blocks {
 		}
 
 		$flush();
+	}
+
+	/**
+	 * A tag between text runs (not an inline one): its `alt` and `title`
+	 * attribute values are copy, the rest stays raw. Nectar keeps an image's alt
+	 * and title in the block's JSON too; the same text is the same segment, so
+	 * the HTML and JSON copies get one translation and the editor still finds
+	 * them equal (otherwise it marks the block "invalid content").
+	 *
+	 * @param string   $tag      One HTML tag.
+	 * @param callable $raw      Appends raw text to the parts.
+	 * @param callable $register Registers a segment, returns its key.
+	 * @param array    $parts    Parts list (by reference).
+	 */
+	protected static function tag_parts( $tag, $raw, $register, array &$parts ) {
+		if ( '/' === substr( $tag, 1, 1 ) || ! preg_match_all( '/\s(?:alt|title)=(["\'])(.*?)\1/s', $tag, $m, PREG_SET_ORDER | PREG_OFFSET_CAPTURE ) ) {
+			$raw( $tag );
+			return;
+		}
+
+		$cursor = 0;
+		foreach ( $m as $a ) {
+			$value = $a[2][0];
+			$text  = html_entity_decode( $value, ENT_QUOTES | ENT_HTML5, 'UTF-8' );
+			if ( ! preg_match( '/\pL/u', $text ) ) {
+				continue;
+			}
+			$raw( substr( $tag, $cursor, $a[2][1] - $cursor ) );
+			$parts[] = array(
+				'seg'  => $register( $text ),
+				'enc'  => 'attr',
+				'q'    => $a[1][0],
+				'orig' => $value,
+			);
+			$cursor  = $a[2][1] + strlen( $value );
+		}
+		$raw( substr( $tag, $cursor ) );
+	}
+
+	/**
+	 * A string as an HTML attribute value, escaped the way the block editor
+	 * serializes one (`&`, the quote, `>`), so the saved block still validates.
+	 *
+	 * @param string $text  Text.
+	 * @param string $quote The attribute's quote character.
+	 * @return string Without the quotes.
+	 */
+	protected static function attr_token( $text, $quote ) {
+		$text = preg_replace( '/&(?!(?:[a-z][a-z0-9]*|#\d+|#x[0-9a-f]+);)/i', '&amp;', $text );
+		$text = str_replace( '>', '&gt;', $text );
+		return '"' === $quote ? str_replace( '"', '&quot;', $text ) : str_replace( "'", '&#039;', $text );
 	}
 
 	/**
