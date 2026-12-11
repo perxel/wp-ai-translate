@@ -18,7 +18,13 @@ TD=$T/.pxat-009-tests
 IN=/var/www/html/.pxat-009-tests
 BASE=/tmp/pxat-009-baseline-plugins.csv
 WPML_ZIP=$HOME/.cache/wp-vault/sitepress-multilingual-cms-4.9.7.zip
+# WPML String Translation, as on ogcg.vn: with it WPML hooks its page-builder link filter, which
+# needs the translation manager (not loaded on Perxel WP MCP's short addresses).
+ST_ZIP=$HOME/.cache/wp-vault/wpml-string-translation-3.5.4.zip
+TABLES=/tmp/pxat-009-baseline-tables.txt
 STEPS=${PXAT_STEPS:-all}
+WPML_BEFORE=0
+ST_BEFORE=0
 REAL=${PXAT_REAL:-1}
 
 cap() { perl -e 'alarm shift; exec @ARGV' "$@"; }
@@ -41,7 +47,11 @@ compare() {
   dwp plugin list --format=csv --fields=name,status,version | grep -v '^Warning' > /tmp/pxat-009-after.csv
   grep -v '^Warning' "$BASE" > /tmp/pxat-009-before.csv
   if diff -q /tmp/pxat-009-before.csv /tmp/pxat-009-after.csv >/dev/null 2>&1; then echo "ok T plugin list equals the baseline"; else echo "FAIL T plugin list differs"; diff /tmp/pxat-009-before.csv /tmp/pxat-009-after.csv; ok=0; fi
-  n=$(dwp db query "SHOW TABLES LIKE '${P}icl%'" --skip-column-names | grep -c . ); [ "$n" = 0 ] && echo "ok T no icl_* tables" || { echo "FAIL T $n icl_* tables left"; ok=0; }
+  dwp db query "SHOW TABLES" --skip-column-names | grep -v '^Warning' | sort > /tmp/pxat-009-tables-after.txt
+  if diff -q "$TABLES" /tmp/pxat-009-tables-after.txt >/dev/null 2>&1; then echo "ok T table list equals the baseline"; else echo "FAIL T table list differs"; diff "$TABLES" /tmp/pxat-009-tables-after.txt; ok=0; fi
+  if [ "$WPML_BEFORE" = 0 ]; then
+    n=$(dwp db query "SHOW TABLES LIKE '${P}icl%'" --skip-column-names | grep -c . ); [ "$n" = 0 ] && echo "ok T no icl_* tables" || { echo "FAIL T $n icl_* tables left"; ok=0; }
+  fi
   n=$(dwp db query "SHOW TABLES LIKE '${P}pxat%'" --skip-column-names | grep -c . ); [ "$n" = 0 ] && echo "ok T no pxat_* tables" || { echo "FAIL T $n pxat_* tables left"; ok=0; }
   n=$(dwp db query "SELECT COUNT(1) FROM ${P}options WHERE option_name LIKE '%pxat%'" --skip-column-names | grep -v "^$" | tail -1); [ "$n" = 0 ] && echo "ok T no pxat options (transients included)" || { echo "FAIL T $n pxat options left"; ok=0; }
   n=$(dwp db query "SELECT COUNT(1) FROM ${P}posts WHERE post_title LIKE '%pxat-test%'" --skip-column-names | grep -v "^$" | tail -1); [ "$n" = 0 ] && echo "ok T no pxat-test posts" || { echo "FAIL T $n pxat-test posts left"; ok=0; }
@@ -68,12 +78,18 @@ teardown() {
   [ "$n" = 0 ] && [ "$o" = 0 ] && echo "ok 17 uninstall removes the tables and every pxat option (pxat_bg_state, transients)" || echo "FAIL 17 after uninstall: $n tables, $o options"
   [ -d "$PL/perxel-ai-translate" ] && rm -rf "$PL/perxel-ai-translate"
   [ -d "$T/.pxat-009-aside" ] && mv "$T/.pxat-009-aside" "$PL/perxel-ai-translate"
+  dwp plugin deactivate wpml-string-translation
+  [ "$ST_BEFORE" = 0 ] && dwp plugin uninstall wpml-string-translation
+  # Tables String Translation added (not in the baseline) go with it.
+  [ "$ST_BEFORE" = 0 ] && for t in $(dwp db query "SHOW TABLES LIKE '${P}icl%'" --skip-column-names | grep -v '^Warning' | sort | comm -23 - "$TABLES"); do dwp db query "DROP TABLE IF EXISTS \`$t\`" >/dev/null; done
   dwp plugin deactivate sitepress-multilingual-cms
-  dwp plugin uninstall sitepress-multilingual-cms
-  for t in $(dwp db query "SHOW TABLES LIKE '${P}icl%'" --skip-column-names); do dwp db query "DROP TABLE IF EXISTS \`$t\`" >/dev/null; done
-  for o in $(dwp db query "SELECT option_name FROM ${P}options WHERE option_name LIKE 'icl\_%' OR option_name LIKE '\_icl\_%' OR option_name LIKE 'wpml%' OR option_name LIKE '\_wpml%' OR option_name LIKE 'WPML%'" --skip-column-names); do dwp option delete "$o" >/dev/null; done
+  # WPML installed (inactive) before the run: leave it so, with its tables and settings.
+  [ "$WPML_BEFORE" = 0 ] && dwp plugin uninstall sitepress-multilingual-cms
+  [ "$WPML_BEFORE" = 0 ] && for t in $(dwp db query "SHOW TABLES LIKE '${P}icl%'" --skip-column-names); do dwp db query "DROP TABLE IF EXISTS \`$t\`" >/dev/null; done
+  [ "$WPML_BEFORE" = 0 ] && for o in $(dwp db query "SELECT option_name FROM ${P}options WHERE option_name LIKE 'icl\_%' OR option_name LIKE '\_icl\_%' OR option_name LIKE 'wpml%' OR option_name LIKE '\_wpml%' OR option_name LIKE 'WPML%'" --skip-column-names); do dwp option delete "$o" >/dev/null; done
   dwp option delete pxwm_abilities >/dev/null 2>&1
   rm -rf "$TD" "$T/sitepress-multilingual-cms-4.9.7.zip"
+  rm -f "$T/$(basename "$ST_ZIP")" /tmp/pxat-009-tables-after.txt
   rm -f /tmp/pxat-009-admin-pass /tmp/pxat-009-editor-pass /tmp/pxat-009-admin-login /tmp/pxat-009-after.csv /tmp/pxat-009-before.csv
   fpm
   say "Compare with the baseline"
@@ -100,13 +116,26 @@ say "Setup"
 (cd "$T" && cap 900 ddev snapshot --name pxat-before-009) | tail -1
 # The baseline is taken here, inside the lock: other plans change the site between blocks.
 dwp plugin list --format=csv --fields=name,status,version | grep -v '^Warning' > "$BASE"
+WPML_BEFORE=$(grep -c '^sitepress-multilingual-cms,' "$BASE")
+ST_BEFORE=$(grep -c '^wpml-string-translation,' "$BASE")
+dwp db query "SHOW TABLES" --skip-column-names | grep -v '^Warning' | sort > "$TABLES"
 trap teardown EXIT
 dwp wp-mcp tools --user=phucbm >/dev/null && echo "ok setup wp wp-mcp tools runs" || echo "FAIL setup wp wp-mcp tools (mid-edit?)"
 mkdir -p "$TD" && cp -R "$W/tests/wp" "$TD/"
-cp "$WPML_ZIP" "$T/" && dwp plugin install "/var/www/html/$(basename "$WPML_ZIP")" --activate | tail -1
-rm -f "$T/$(basename "$WPML_ZIP")"
+if [ "$WPML_BEFORE" = 0 ]; then
+  cp "$WPML_ZIP" "$T/" && dwp plugin install "/var/www/html/$(basename "$WPML_ZIP")" --activate | tail -1
+  rm -f "$T/$(basename "$WPML_ZIP")"
+else
+  dwp plugin activate sitepress-multilingual-cms | tail -1
+fi
 dwp eval-file "$IN/wp/wpml-setup.php" --user=phucbm
 dwp eval-file "$IN/wp/wpml-setup.php" verify --user=phucbm
+if [ "$ST_BEFORE" = 0 ] && [ -f "$ST_ZIP" ]; then
+  cp "$ST_ZIP" "$T/" && dwp plugin install "/var/www/html/$(basename "$ST_ZIP")" --activate | tail -1
+  rm -f "$T/$(basename "$ST_ZIP")"
+else
+  dwp plugin activate wpml-string-translation | tail -1
+fi
 [ -d "$PL/perxel-ai-translate" ] && mv "$PL/perxel-ai-translate" "$T/.pxat-009-aside"
 (cd "$PL" && unzip -q -o "$ZIP")
 dwp plugin activate perxel-ai-translate | tail -1
@@ -137,6 +166,8 @@ if want mcp; then
   post=$(echo "$ids" | sed 's/.*"post":\([0-9]*\).*/\1/')
   node_t list "$noedit"
   node_t start "$post"
+  tr=$(echo "$ids" | sed 's/.*"translated":\([0-9]*\).*/\1/')
+  for u in /mcp /editor-mcp /wp-json/mcp/perxel-wp-mcp; do PXWM_MCP_URL="$PXAT_SITE$u" node_t links "$tr"; done
 fi
 for c in c3 c4 c5 c6 c7 c8 c9 c10; do want $c && ph $c; done
 if want c11; then

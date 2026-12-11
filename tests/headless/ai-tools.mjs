@@ -4,6 +4,7 @@
 //
 //   node tests/headless/ai-tools.mjs list <noedit-post-id>
 //   node tests/headless/ai-tools.mjs start <post-id>
+//   node tests/headless/ai-tools.mjs links <translated-post-id>   (on the address in PXWM_MCP_URL)
 //   node tests/headless/ai-tools.mjs browser <run-id>
 //   node tests/headless/ai-tools.mjs real <post-id>
 //
@@ -76,6 +77,20 @@ if (cmd === 'list') {
     const c = await admin.call('cancel_translation_run', { run_id: r.data.runs[0].run_id });
     ok(10, 'cancel_translation_run over MCP', c.ok && c.data.status === 'stopped', c.text);
   }
+  await admin.close();
+} else if (cmd === 'links') {
+  // A post with a translation, read over the address in PXWM_MCP_URL: on Perxel WP MCP's short
+  // addresses (/mcp, /editor-mcp) WPML hasn't loaded its translation manager, so a bare
+  // get_edit_post_link() threw (plan 013 on ogcg.vn).
+  const post = Number(arg);
+  const where = new URL(process.env.PXWM_MCP_URL || `${SITE}/wp-json/mcp/perxel-wp-mcp`).pathname;
+  const admin = await as('admin');
+  const safe = (p) => p.catch((e) => ({ ok: false, text: e.message, data: null })); // a PHP fatal is HTTP 500, not JSON
+  const st = await safe(admin.call('translation_status', { post }));
+  const vi = st.ok ? st.data.posts?.[0]?.languages?.vi : null;
+  ok('L', `${where}: translation_status of a translated post answers with its edit link`, st.ok && vi && vi.id > 0 && /post\.php\?post=\d+&action=edit/.test(vi.edit_link || ''), st.text);
+  const est = await safe(admin.call('estimate_translation', { post_ids: [post], languages: ['vi'] }));
+  ok('L', `${where}: estimate_translation of a translated post answers`, est.ok, est.text);
   await admin.close();
 } else if (cmd === 'browser') {
   // The Progress screen's JS: log in, read the nonce the page localizes, call pxat_process until done.
@@ -151,7 +166,8 @@ if (cmd === 'list') {
     ok('R', `the run is done ${ticked ? 'after a manual tick (cron path unproven locally)' : 'through WP-Cron + the poll nudge only'}`, g?.ok && g.data.status === 'done', g?.text);
     ok('R', `cost $${g?.data?.cost_usd} > 0 and <= 0.25`, g?.ok && g.data.cost_usd > 0 && g.data.cost_usd <= 0.25);
     console.log(`REAL_COST ${g?.data?.cost_usd} CRON ${ticked ? 'unproven' : 'proven'}`);
-    const st = await admin.call('translation_status', { post });
+    const safe = (p) => p.catch((e) => ({ ok: false, text: e.message, data: null })); // a PHP fatal is HTTP 500, not JSON
+  const st = await safe(admin.call('translation_status', { post }));
     ok('R', 'translation_status now says translated', st.ok && st.data.posts[0].languages.vi.state === 'translated', st.text);
   }
   await admin.close();

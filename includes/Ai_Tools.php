@@ -504,7 +504,7 @@ class Ai_Tools {
 			'state'     => $source_time > $since ? 'outdated' : 'translated',
 			'id'        => $dest->ID,
 			'status'    => $dest->post_status,
-			'edit_link' => (string) get_edit_post_link( $dest->ID, 'raw' ),
+			'edit_link' => Wpml::edit_link( $dest->ID ),
 			'basis'     => $basis,
 		);
 	}

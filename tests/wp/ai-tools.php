@@ -226,12 +226,14 @@ switch ( $pxat_phase ) {
 		break;
 
 	case 'prep_mcp':
-		$ids = pxat_t_posts( 2, 'mcp' );
+		$ids = pxat_t_posts( 3, 'mcp' );
 		update_post_meta( $ids[1], '_pxat_test_noedit', 1 );
+		pxat_t_manual_translation( $ids[2], 'vi' ); // A post that has a translation (the short-address checks).
 		echo wp_json_encode(
 			array(
-				'post'   => $ids[0],
-				'noedit' => $ids[1],
+				'post'       => $ids[0],
+				'noedit'     => $ids[1],
+				'translated' => $ids[2],
 			)
 		) . "\n";
 		break;

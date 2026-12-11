@@ -165,7 +165,7 @@ class Progress {
 			'id'       => $post_id,
 			'title'    => $post->post_title,
 			'status'   => $post->post_status,
-			'edit_url' => get_edit_post_link( $post_id, 'raw' ),
+			'edit_url' => Wpml::edit_link( $post_id ),
 		);
 	}
 
