@@ -8,7 +8,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 /**
  * Runs one item of a translation run end to end: translate the text through
- * OpenRouter, then write everything (text fields, ACF, taxonomy, featured
+ * the AI provider, then write everything (text fields, ACF, taxonomy, featured
  * image) into the WPML destination post. There is no separate "apply" step -
  * a run always writes; review the result in the editor.
  *
@@ -41,6 +41,7 @@ class Translator {
 			'content'   => __( 'Content', 'perxel-ai-translate' ),
 			'acf'       => 'ACF',
 			'rankmath'  => 'Rank Math',
+			'yoast'     => 'Yoast SEO',
 			'taxonomy'  => __( 'Taxonomy', 'perxel-ai-translate' ),
 			'thumbnail' => __( 'Featured image', 'perxel-ai-translate' ),
 		);
@@ -69,7 +70,7 @@ class Translator {
 
 	/**
 	 * Cost for a log line: always the exact USD, plus the dong equivalent on a
-	 * Vietnamese-default site (OpenRouter bills in USD, but that is what the
+	 * Vietnamese-default site (the AI providers bill in USD, but that is what the
 	 * user thinks in).
 	 *
 	 * @param float $usd Cost in USD.
@@ -84,7 +85,7 @@ class Translator {
 	}
 
 	/**
-	 * Subset of $types that need an OpenRouter call - everything except the
+	 * Subset of $types that need a model call - everything except the
 	 * structural-only 'taxonomy' and 'thumbnail'.
 	 *
 	 * @param array $types Type list.
@@ -95,11 +96,7 @@ class Translator {
 	}
 
 	protected static function build_payload( array $item ) {
-		$payload = array();
-		foreach ( (array) $item['fields'] as $field ) {
-			$payload[ $field['key'] ] = Fields::get_value( $item['source_post_id'], $field );
-		}
-		return $payload;
+		return Fields::payload_for( $item['source_post_id'], (array) $item['fields'] );
 	}
 
 	/*
@@ -176,15 +173,26 @@ class Translator {
 			sprintf( '%s: translating %s - %d text field(s), %s to %s', $label, $type_names, count( $payload ), $run['source_lang'], $run['dest_lang'] )
 		);
 
-		$result = OpenRouter::translate(
-			$payload,
-			$run['source_lang'],
-			$run['dest_lang'],
-			$run['model'],
-			static function ( $message ) use ( $run, $item, $label ) {
-				Runs::log( $run['id'], $item['id'], $label . ': ' . $message );
-			}
-		);
+		// Only block markup and nothing readable in it: nothing to ask the model.
+		if ( empty( $payload ) ) {
+			$result = array(
+				'fields' => array(),
+				'usage'  => array(
+					'prompt_tokens'     => 0,
+					'completion_tokens' => 0,
+				),
+			);
+		} else {
+			$result = Provider::translate(
+				$payload,
+				$run['source_lang'],
+				$run['dest_lang'],
+				$run['model'],
+				static function ( $message ) use ( $run, $item, $label ) {
+					Runs::log( $run['id'], $item['id'], $label . ': ' . $message );
+				}
+			);
+		}
 
 		if ( is_wp_error( $result ) ) {
 			Runs::log( $run['id'], $item['id'], $label . ': model error: ' . $result->get_error_message() );
@@ -198,9 +206,11 @@ class Translator {
 		}
 
 		$usage = $result['usage'];
-		$cost  = OpenRouter::estimate_cost( $usage['prompt_tokens'], $usage['completion_tokens'], $run['input_rate'], $run['output_rate'] );
+		$cost  = Provider::estimate_cost( $usage['prompt_tokens'], $usage['completion_tokens'], $run['input_rate'], $run['output_rate'] );
 
-		self::warn_missing_keys( $run, $item, $result['fields'] );
+		$translations = self::collapse_blocks( $run, $item, $result['fields'] );
+		$translations = self::guard_placeholders( $run, $item, $translations );
+		self::warn_missing_keys( $run, $item, $translations );
 
 		Runs::log(
 			$run['id'],
@@ -212,12 +222,53 @@ class Translator {
 			$item['id'],
 			array(
 				'error_message'     => null,
-				'preview'           => $result['fields'],
+				'preview'           => $translations,
 				'prompt_tokens'     => $usage['prompt_tokens'],
 				'completion_tokens' => $usage['completion_tokens'],
 				'cost_usd'          => $cost,
 			)
 		);
+	}
+
+	/**
+	 * Put block-content segments back into the source markup (see Blocks).
+	 *
+	 * @param array $run          Run row.
+	 * @param array $item         Item.
+	 * @param array $translations The model's reply for this item.
+	 * @return array Field key => translated text.
+	 */
+	protected static function collapse_blocks( array $run, array $item, array $translations ) {
+		$warnings     = array();
+		$translations = Fields::collapse( $item['source_post_id'], (array) $item['fields'], $translations, $warnings );
+		foreach ( $warnings as $line ) {
+			Runs::log( $run['id'], $item['id'], self::post_label( $item['source_post_id'] ) . ': block text ' . $line );
+		}
+		return $translations;
+	}
+
+	/**
+	 * Yoast's %%variable%% placeholders must come back exactly as they went in:
+	 * when a translated Yoast field lost or changed one, keep that field's
+	 * source text instead (a Vietnamese title beats a broken variable).
+	 *
+	 * @param array $run          Run row.
+	 * @param array $item         Item.
+	 * @param array $translations Field key => translated text.
+	 * @return array The translations, with offending Yoast fields reset to their source.
+	 */
+	protected static function guard_placeholders( array $run, array $item, array $translations ) {
+		foreach ( (array) $item['fields'] as $field ) {
+			if ( ! in_array( $field['source'], array( 'yoast', 'yoast_term' ), true ) || ! isset( $translations[ $field['key'] ] ) ) {
+				continue;
+			}
+			$source = Fields::get_value( $item['source_post_id'], $field );
+			if ( ! Fields::placeholders_intact( $source, (string) $translations[ $field['key'] ] ) ) {
+				Runs::log( $run['id'], $item['id'], self::post_label( $item['source_post_id'] ) . ': ' . $field['key'] . ' lost a %%placeholder%% in translation, keeping the source text' );
+				$translations[ $field['key'] ] = $source;
+			}
+		}
+		return $translations;
 	}
 
 	protected static function warn_missing_keys( array $run, array $item, array $translations ) {
@@ -397,17 +448,17 @@ class Translator {
 			return wp_list_pluck( $free, 'id' );
 		}
 
-		$system_prompt_chars = mb_strlen( OpenRouter::build_batch_system_prompt( Settings::get( 'prompt' ), $run['source_lang'], $run['dest_lang'] ) );
-		$token_budget        = OpenRouter::get_batch_output_budget( $run['max_output'] );
+		$system_prompt_chars = mb_strlen( Provider::build_batch_system_prompt( Settings::get( 'prompt' ), $run['source_lang'], $run['dest_lang'] ) );
+		$token_budget        = Provider::get_batch_output_budget( $run['max_output'] );
 
 		$selected = array();
 		$total    = 0;
 
 		foreach ( $llm as $item ) {
-			if ( count( $selected ) >= OpenRouter::MAX_BATCH_JOBS ) {
+			if ( count( $selected ) >= Provider::MAX_BATCH_JOBS ) {
 				break;
 			}
-			$estimate = OpenRouter::estimate_job_tokens( self::build_payload( $item ), $system_prompt_chars );
+			$estimate = Provider::estimate_job_tokens( self::build_payload( $item ), $system_prompt_chars );
 			if ( $selected && $token_budget > 0 && ( $total + $estimate['completion_tokens'] ) > $token_budget ) {
 				break;
 			}
@@ -420,7 +471,7 @@ class Translator {
 
 	/**
 	 * Translate + write a claimed group of items. Items needing no LLM call are
-	 * resolved directly; the rest go in one OpenRouter batch request; then every
+	 * resolved directly; the rest go in one batch request; then every
 	 * item's write phase runs.
 	 *
 	 * @param array $run   Run row.
@@ -550,7 +601,7 @@ class Translator {
 	}
 
 	/**
-	 * One OpenRouter batch call for $items, returning a raw changes map
+	 * One batch call for $items, returning a raw changes map
 	 * (item id => update array); the caller persists. On a request-level failure
 	 * every item in the group gets a 'error' change with the same message.
 	 *
@@ -585,7 +636,7 @@ class Translator {
 			)
 		);
 
-		$result = OpenRouter::translate_batch(
+		$result = Provider::translate_batch(
 			$payload,
 			$run['source_lang'],
 			$run['dest_lang'],
@@ -610,15 +661,15 @@ class Translator {
 		$results = $result['results'];
 		$usage   = $result['usage'];
 
-		// OpenRouter returns one aggregate usage for the batch - split it across
+		// The provider returns one aggregate usage for the batch - split it across
 		// items proportional to each item's estimated size so the run total
 		// stays exact.
-		$system_prompt_chars = mb_strlen( OpenRouter::build_batch_system_prompt( Settings::get( 'prompt' ), $run['source_lang'], $run['dest_lang'] ) );
+		$system_prompt_chars = mb_strlen( Provider::build_batch_system_prompt( Settings::get( 'prompt' ), $run['source_lang'], $run['dest_lang'] ) );
 
 		$weights = array();
 		$sum     = 0;
 		foreach ( $items as $item ) {
-			$estimate               = OpenRouter::estimate_job_tokens( $job_payloads[ $item['id'] ], $system_prompt_chars );
+			$estimate               = Provider::estimate_job_tokens( $job_payloads[ $item['id'] ], $system_prompt_chars );
 			$weights[ $item['id'] ] = max( 1, $estimate['completion_tokens'] );
 			$sum                   += $weights[ $item['id'] ];
 		}
@@ -639,7 +690,8 @@ class Translator {
 				continue;
 			}
 
-			$translations = $results[ $key ];
+			$translations = self::collapse_blocks( $run, $item, $results[ $key ] );
+			$translations = self::guard_placeholders( $run, $item, $translations );
 			self::warn_missing_keys( $run, $item, $translations );
 
 			$share     = $sum > 0 ? $weights[ $id ] / $sum : 0;
@@ -647,7 +699,7 @@ class Translator {
 				'prompt_tokens'     => (int) round( $usage['prompt_tokens'] * $share ),
 				'completion_tokens' => (int) round( $usage['completion_tokens'] * $share ),
 			);
-			$cost      = OpenRouter::estimate_cost( $job_usage['prompt_tokens'], $job_usage['completion_tokens'], $run['input_rate'], $run['output_rate'] );
+			$cost      = Provider::estimate_cost( $job_usage['prompt_tokens'], $job_usage['completion_tokens'], $run['input_rate'], $run['output_rate'] );
 
 			Runs::log( $run['id'], $id, sprintf( '%s: translated - batch share %s', $label, self::cost_label( $cost ) ) );
 
@@ -701,6 +753,9 @@ class Translator {
 
 			case 'rankmath':
 				return self::apply_text_field_group( self::field_defs_for_type( $fields, 'rankmath' ), $dest_post_id, $translations, $strict );
+
+			case 'yoast':
+				return self::apply_yoast( $fields, $run['dest_lang'], $dest_post_id, $translations, $strict );
 
 			case 'acf':
 				$text_result       = self::apply_text_field_group( self::field_defs_for_type( $fields, 'acf' ), $dest_post_id, $translations, $strict );
@@ -758,8 +813,80 @@ class Translator {
 						}
 					)
 				);
+			case 'yoast':
+				return array_values(
+					array_filter(
+						$fields,
+						static function ( $field ) {
+							return in_array( $field['source'], array( 'yoast', 'yoast_term' ), true );
+						}
+					)
+				);
 		}
 		return array();
+	}
+
+	/**
+	 * 'yoast' data type: the post's own Yoast meta goes through the generic text
+	 * writer; each term's Yoast meta is written to that term's translation in
+	 * the destination language (terms with no translation are left alone).
+	 *
+	 * @param array  $fields       Item fields.
+	 * @param string $dest_lang    Destination language.
+	 * @param int    $dest_post_id Destination post id.
+	 * @param array  $translations Preview map.
+	 * @param bool   $strict       Custom mode.
+	 * @return array{success:bool, message:?string}
+	 */
+	protected static function apply_yoast( array $fields, $dest_lang, $dest_post_id, array $translations, $strict ) {
+		$defs  = self::field_defs_for_type( $fields, 'yoast' );
+		$post  = array_values(
+			array_filter(
+				$defs,
+				static function ( $field ) {
+					return 'yoast' === $field['source'];
+				}
+			)
+		);
+		$terms = array_values(
+			array_filter(
+				$defs,
+				static function ( $field ) {
+					return 'yoast_term' === $field['source'];
+				}
+			)
+		);
+
+		$result = self::apply_text_field_group( $post, $dest_post_id, $translations, $strict );
+
+		$skipped = array();
+		foreach ( $terms as $field ) {
+			if ( empty( $translations[ $field['key'] ] ) ) {
+				continue;
+			}
+			$dest_term = Wpml::get_object_id( $field['term_id'], $field['taxonomy'], $dest_lang, false );
+			if ( ! $dest_term || (int) $dest_term === (int) $field['term_id'] ) {
+				$skipped[ $field['term_id'] ] = true;
+				continue;
+			}
+			Fields::set_yoast_term_meta( $dest_term, $field['taxonomy'], $field['term_meta'], $translations[ $field['key'] ] );
+		}
+
+		// Yoast builds its front-end data from an indexable that is refreshed when
+		// the post is saved; the meta above was written after the post's own save.
+		if ( $post && defined( 'WPSEO_VERSION' ) ) {
+			wp_update_post( array( 'ID' => $dest_post_id ) );
+		}
+
+		if ( $skipped ) {
+			$note = sprintf( 'No %s translation for term(s) %s - their Yoast meta was not written.', $dest_lang, implode( ', ', array_keys( $skipped ) ) );
+			return array(
+				'success' => $result['success'],
+				'message' => trim( (string) $result['message'] . ' ' . $note ),
+			);
+		}
+
+		return $result;
 	}
 
 	/**

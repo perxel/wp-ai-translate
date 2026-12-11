@@ -1,6 +1,6 @@
 {
 	"name": "perxel/perxel-ai-translate",
-	"description": "Bulk-translate posts across WPML languages with an AI model of your choice via OpenRouter.",
+	"description": "Bulk-translate posts across WPML languages with an AI model of your choice via OpenRouter or Anthropic.",
 	"type": "wordpress-plugin",
 	"license": "GPL-2.0-or-later",
 	"require": {

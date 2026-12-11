@@ -22,6 +22,12 @@ class PostTypes {
 		);
 		$eligible   = array();
 
+		// Reusable blocks / synced patterns are not public, but they hold copy
+		// (a footer, a call-to-action) that WPML can translate.
+		if ( post_type_exists( 'wp_block' ) ) {
+			$post_types['wp_block'] = 'wp_block';
+		}
+
 		foreach ( $post_types as $post_type ) {
 			if ( 'attachment' === $post_type ) {
 				continue;

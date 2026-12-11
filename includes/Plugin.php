@@ -49,6 +49,10 @@ class Plugin {
 
 		( new BulkAction() )->register();
 		( new AdminBar() )->register();
+
+		if ( defined( 'WP_CLI' ) && WP_CLI ) {
+			\WP_CLI::add_command( 'perxel-ai-translate', Cli::class );
+		}
 	}
 
 	/**

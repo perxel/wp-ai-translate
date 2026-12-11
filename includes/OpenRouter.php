@@ -13,102 +13,42 @@ if ( ! defined( 'ABSPATH' ) ) {
  * and unparseable responses both come back as a WP_Error with the raw text,
  * never a thrown exception; the caller logs it and moves on.
  */
-class OpenRouter {
+class OpenRouter implements Client {
 
 	const API_URL     = 'https://openrouter.ai/api/v1/chat/completions';
 	const MAX_RETRIES = 2;
 
-	// Rough rule of thumb (fine for Latin-script text); real usage always comes
-	// back from the API's own `usage` field once a job runs.
-	const CHARS_PER_TOKEN = 4;
+	public function id() {
+		return Provider::OPENROUTER;
+	}
 
-	// A batched request carries several posts' worth of content, so it gets
-	// more time than a single-job request's 90s.
-	const BATCH_TIMEOUT = 180;
-
-	// Hard ceiling on how many posts get grouped into one batch request.
-	const MAX_BATCH_JOBS = 20;
-
-	// A batch is filled against this fraction of the model's max_output_tokens.
-	const BATCH_OUTPUT_SAFETY_FACTOR = 0.5;
-
-	/**
-	 * @param array    $payload     field_key => source text.
-	 * @param string   $source_lang WPML language code.
-	 * @param string   $dest_lang   WPML language code.
-	 * @param string   $model_id    OpenRouter model id. Falls back to the first configured model.
-	 * @param callable $log         Optional status callback.
-	 * @return array|WP_Error {fields: field_key => translated text, usage: {...}} on success.
-	 */
-	public static function translate( array $payload, $source_lang, $dest_lang, $model_id, $log = null ) {
-		$messages = array(
-			array(
-				'role'    => 'system',
-				'content' => self::build_system_prompt( Settings::get( 'prompt' ), $source_lang, $dest_lang ),
-			),
-			array(
-				'role'    => 'user',
-				'content' => wp_json_encode( $payload, JSON_UNESCAPED_UNICODE ),
-			),
-		);
-
-		$result = self::send_request( $messages, $model_id, 90, $log );
-
-		if ( is_wp_error( $result ) ) {
-			return $result;
-		}
-
-		return array(
-			'fields' => $result['data'],
-			'usage'  => $result['usage'],
-		);
+	public function label() {
+		return 'OpenRouter';
 	}
 
 	/**
-	 * Batched translate: $payload nests several posts' field maps under their
-	 * own job_id key in one request.
+	 * Shared HTTP/retry/parsing core behind Provider::translate() and
+	 * Provider::translate_batch().
 	 *
-	 * @param array    $payload     job_id => {field_key => source text}.
-	 * @param string   $source_lang Source WPML language code.
-	 * @param string   $dest_lang   Destination WPML language code.
-	 * @param string   $model_id    OpenRouter model id.
-	 * @param callable $log         Optional status callback.
-	 * @return array|WP_Error {results: job_id => {field_key => translated text}, usage: {...}} on success.
-	 */
-	public static function translate_batch( array $payload, $source_lang, $dest_lang, $model_id, $log = null ) {
-		$messages = array(
-			array(
-				'role'    => 'system',
-				'content' => self::build_batch_system_prompt( Settings::get( 'prompt' ), $source_lang, $dest_lang ),
-			),
-			array(
-				'role'    => 'user',
-				'content' => wp_json_encode( $payload, JSON_UNESCAPED_UNICODE ),
-			),
-		);
-
-		$result = self::send_request( $messages, $model_id, self::BATCH_TIMEOUT, $log );
-
-		if ( is_wp_error( $result ) ) {
-			return $result;
-		}
-
-		return array(
-			'results' => $result['data'],
-			'usage'   => $result['usage'],
-		);
-	}
-
-	/**
-	 * Shared HTTP/retry/parsing core behind translate() and translate_batch().
-	 *
-	 * @param array    $messages Chat messages.
+	 * @param string   $system   System prompt.
+	 * @param string   $user     User message (the JSON payload).
 	 * @param string   $model_id OpenRouter model id.
 	 * @param int      $timeout  Request timeout in seconds.
 	 * @param callable $log      Optional status callback.
 	 * @return array|WP_Error {data: decoded JSON object, usage: {...}} on success.
 	 */
-	protected static function send_request( array $messages, $model_id, $timeout, $log = null ) {
+	public function send( $system, $user, $model_id, $timeout, $log = null ) {
+		$messages = array(
+			array(
+				'role'    => 'system',
+				'content' => $system,
+			),
+			array(
+				'role'    => 'user',
+				'content' => $user,
+			),
+		);
+
 		if ( ! is_callable( $log ) ) {
 			$log = static function ( $message ) {};
 		}
@@ -255,49 +195,13 @@ class OpenRouter {
 	}
 
 	/**
-	 * @param int $max_output_tokens The model's completion-token ceiling (Settings::model()['max_output']).
-	 * @return int Token budget one batched request should stay under.
-	 */
-	public static function get_batch_output_budget( $max_output_tokens ) {
-		$max_output_tokens = (int) $max_output_tokens > 0 ? (int) $max_output_tokens : PXAT_DEFAULT_MAX_OUTPUT;
-		return (int) floor( $max_output_tokens * self::BATCH_OUTPUT_SAFETY_FACTOR );
-	}
-
-	/**
-	 * Pre-flight token estimate for one job, mirroring what translate() sends.
-	 *
-	 * @param array $payload             field_key => source text.
-	 * @param int   $system_prompt_chars mb_strlen() of the exact system prompt.
-	 * @return array {prompt_tokens, completion_tokens}
-	 */
-	public static function estimate_job_tokens( array $payload, $system_prompt_chars ) {
-		$user_chars = mb_strlen( wp_json_encode( $payload, JSON_UNESCAPED_UNICODE ) );
-
-		return array(
-			'prompt_tokens'     => (int) ceil( ( $system_prompt_chars + $user_chars ) / self::CHARS_PER_TOKEN ),
-			'completion_tokens' => (int) ceil( $user_chars / self::CHARS_PER_TOKEN ),
-		);
-	}
-
-	/**
-	 * @param int   $prompt_tokens     Prompt token count.
-	 * @param int   $completion_tokens Completion token count.
-	 * @param float $input_rate        USD per 1M prompt tokens.
-	 * @param float $output_rate       USD per 1M completion tokens.
-	 * @return float USD cost.
-	 */
-	public static function estimate_cost( $prompt_tokens, $completion_tokens, $input_rate, $output_rate ) {
-		return ( $prompt_tokens / 1000000 ) * (float) $input_rate + ( $completion_tokens / 1000000 ) * (float) $output_rate;
-	}
-
-	/**
 	 * Validate a model id against OpenRouter's model catalogue and pull its
 	 * pricing / limits. Costs nothing (a GET on the public list).
 	 *
 	 * @param string $model_id OpenRouter model id, e.g. "google/gemini-2.0-flash-001".
 	 * @return array|WP_Error { id, label, input, output, context, max_output } on success.
 	 */
-	public static function test_model( $model_id ) {
+	public function test_model( $model_id ) {
 		$model_id = trim( (string) $model_id );
 		if ( '' === $model_id ) {
 			return new WP_Error( 'pxat_no_model', __( 'Enter a model id first.', 'perxel-ai-translate' ) );
@@ -359,7 +263,7 @@ class OpenRouter {
 	 * @param int    $timeout Request timeout in seconds.
 	 * @return array|WP_Error Key info array ({ label, usage, limit, limit_remaining, is_free_tier }) on success.
 	 */
-	public static function test_api_key( $api_key, $timeout = 20 ) {
+	public function test_api_key( $api_key, $timeout = 20 ) {
 		if ( empty( $api_key ) ) {
 			return new WP_Error( 'pxat_no_api_key', __( 'Enter an API key first.', 'perxel-ai-translate' ) );
 		}
@@ -398,13 +302,13 @@ class OpenRouter {
 	 *
 	 * @return array{limit:float, remaining:float}|null
 	 */
-	public static function key_budget() {
+	public function key_budget() {
 		$key = Settings::api_key();
 		if ( '' === trim( $key ) ) {
 			return null;
 		}
 
-		$data = self::test_api_key( $key, 8 );
+		$data = $this->test_api_key( $key, 8 );
 		if ( is_wp_error( $data ) || empty( $data['limit'] ) ) {
 			return null;
 		}
@@ -418,52 +322,5 @@ class OpenRouter {
 			'limit'     => $limit,
 			'remaining' => $remaining,
 		);
-	}
-
-	/**
-	 * @param string $user_prompt Extra instructions appended to the system prompt.
-	 * @param string $source_lang Source language code.
-	 * @param string $dest_lang   Destination language code.
-	 * @return string
-	 */
-	public static function build_system_prompt( $user_prompt, $source_lang, $dest_lang ) {
-		$system = 'You are a professional translator. Translate the values of the JSON object provided by the '
-			. "user from \"{$source_lang}\" to \"{$dest_lang}\". Keep the exact same JSON keys. Some values contain "
-			. 'HTML tags and page-builder shortcodes (e.g. [vc_row], [vc_column][/vc_column]); preserve '
-			. 'all tags, shortcodes and their attributes exactly as-is, only translate the human-readable text '
-			. 'content between/inside them. Return ONLY a single JSON object with the same keys as the input and '
-			. 'translated string values, no extra commentary, no markdown code fences.';
-
-		if ( ! empty( $user_prompt ) ) {
-			$system .= "\n\nAdditional instructions:\n" . $user_prompt;
-		}
-
-		return $system;
-	}
-
-	/**
-	 * Same contract as build_system_prompt(), one level deeper: the user message
-	 * is job_id => {field_key: text} for several posts at once.
-	 *
-	 * @param string $user_prompt Extra instructions appended to the system prompt.
-	 * @param string $source_lang Source language code.
-	 * @param string $dest_lang   Destination language code.
-	 * @return string
-	 */
-	public static function build_batch_system_prompt( $user_prompt, $source_lang, $dest_lang ) {
-		$system = 'You are a professional translator. You will receive a JSON object mapping several item IDs to '
-			. "field objects. For every item, translate the values of its field object from \"{$source_lang}\" to "
-			. '"' . $dest_lang . '". Keep the exact same item IDs, and the exact same field keys within each item. '
-			. 'Some values contain HTML tags and page-builder shortcodes (e.g. [vc_row], '
-			. '[vc_column][/vc_column]); preserve all tags, shortcodes and their attributes exactly as-is, only '
-			. 'translate the human-readable text content between/inside them. Return ONLY a single JSON object '
-			. 'with the same item IDs, each mapped to an object with the same field keys and translated string '
-			. 'values, no extra commentary, no markdown code fences.';
-
-		if ( ! empty( $user_prompt ) ) {
-			$system .= "\n\nAdditional instructions:\n" . $user_prompt;
-		}
-
-		return $system;
 	}
 }

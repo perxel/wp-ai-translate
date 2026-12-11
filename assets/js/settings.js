@@ -21,6 +21,16 @@
 		} );
 	} );
 
+	// Provider select: submits its own small form, so the page reloads with that
+	// provider's key and model.
+	var providerSelect = $( 'pxat-provider' );
+	var providerForm = $( 'pxat-provider-form' );
+	if ( providerSelect && providerForm ) {
+		providerSelect.addEventListener( 'change', function () {
+			providerForm.submit();
+		} );
+	}
+
 	var keyInput = $( 'pxat-api-key' );
 	var modelInput = $( 'pxat-model-id' );
 	var testBtn = $( 'pxat-test' );

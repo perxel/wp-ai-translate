@@ -6,8 +6,8 @@
 
 **Free and open source.** A WordPress plugin that bulk-translates your **WPML**
 content with an AI model of your choice, through
-[OpenRouter](https://openrouter.ai/). You pay OpenRouter directly for model
-usage - there is no plugin fee, no subscription, and no WPML AI translation
+[OpenRouter](https://openrouter.ai/) or [Anthropic](https://www.anthropic.com/).
+You pay the provider directly for model usage - there is no plugin fee, no subscription, and no WPML AI translation
 credits are spent.
 
 > By [Perxel](https://perxel.com/). Licensed GPL-2.0-or-later. On the
@@ -67,13 +67,14 @@ volume and cost.
   into WordPress as a WPML translation - review it in the normal editor. Close
   the tab any time; reopen the run and press **Resume** to carry on where it
   left off.
-- The AI model is a setting: enter any OpenRouter model id, press *Test model*
-  to verify it and pull its live pricing. Each run snapshots the model id and
+- The AI model is a setting: pick OpenRouter (any model id; *Test model* pulls
+  its live pricing) or Anthropic (a Claude model id; prices come from a built-in
+  table you can edit). Each run snapshots the model id and
   rates so historical costs stay correct.
 - Translates: title and slug, excerpt and content (HTML and page-builder
   shortcodes such as `[vc_row]` are preserved - only the readable text is sent),
   ACF text / textarea / WYSIWYG fields including nested Groups, Repeaters and
-  Flexible Content, Rank Math SEO fields, taxonomy terms (remapped to their WPML
+  Flexible Content, Rank Math and Yoast SEO fields, block-editor content (Nectar Blocks and custom ACF/SCF blocks included), taxonomy terms (remapped to their WPML
   translations), and the featured image.
 - **Faster batched requests** (on by default) sends several short posts per
   model request; turn it off to translate one post per request.
@@ -83,7 +84,7 @@ volume and cost.
 - WordPress 6.2+, PHP 7.4+
 - WPML (Multilingual CMS or higher) with at least two active languages - the
   plugin stays inactive without it
-- An [OpenRouter](https://openrouter.ai/) account and API key
+- An [OpenRouter](https://openrouter.ai/) or [Anthropic](https://www.anthropic.com/) account and API key
 
 ## Tested with
 
@@ -91,6 +92,7 @@ volume and cost.
 - WPML 4.9.7
 - Secure Custom Fields 6.9.5 (and Advanced Custom Fields)
 - Rank Math SEO 1.0.277.2 / Rank Math SEO PRO 3.0.82
+- Yoast SEO 29.0
 - WPBakery Page Builder 9.0.1
 
 ## Install
@@ -105,7 +107,31 @@ https://github.com/perxel/wp-ai-translate/releases/latest/download/perxel-ai-tra
 ```
 
 Upload it under **Plugins → Add New → Upload Plugin**, activate, then open
-**Tools → AI Translate → Settings** and add your OpenRouter API key.
+**Tools → AI Translate → Settings** and pick a provider and add its API key.
+
+## WP-CLI
+
+```
+wp perxel-ai-translate run --lang=en --post_type=page,post --dry-run   # estimate only
+wp perxel-ai-translate run --lang=en --post_type=page --max-cost=3 --batch=5
+wp perxel-ai-translate run --run=7        # continue an interrupted run
+wp perxel-ai-translate runs               # latest runs with their cost
+wp perxel-ai-translate config             # show / set provider, key, model, notes
+```
+
+Posts that already have a translation are skipped, so repeating a command
+resumes where it stopped.
+
+## External services
+
+The plugin sends the text of the posts you choose to translate to the AI
+provider you pick in Settings, only when you start a translation or press *Test*.
+
+- **OpenRouter** (default): [Terms](https://openrouter.ai/terms),
+  [Privacy](https://openrouter.ai/privacy).
+- **Anthropic** (Messages API, `api.anthropic.com`): your key goes in the
+  `x-api-key` header. [Commercial Terms](https://www.anthropic.com/legal/commercial-terms),
+  [Privacy Policy](https://www.anthropic.com/legal/privacy).
 
 ## License
 

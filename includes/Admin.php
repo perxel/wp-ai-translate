@@ -71,6 +71,7 @@ class Admin {
 		add_filter( 'plugin_action_links_' . plugin_basename( PXAT_FILE ), array( $this, 'action_links' ) );
 
 		add_action( 'admin_post_pxat_save_settings', array( $this, 'handle_save_settings' ) );
+		add_action( 'admin_post_pxat_set_provider', array( $this, 'handle_set_provider' ) );
 		add_action( 'admin_post_pxat_reset_settings', array( $this, 'handle_reset_settings' ) );
 		add_action( 'admin_post_pxat_create_run', array( Confirm::class, 'handle_submit' ) );
 		add_action( 'admin_post_pxat_delete_run', array( $this, 'handle_delete_run' ) );
@@ -179,7 +180,7 @@ class Admin {
 				'name'     => 'pxat/settings',
 				'label'    => __( 'Settings', 'perxel-ai-translate' ),
 				'url'      => $url( self::PAGE_SETTINGS ),
-				'keywords' => array( 'OpenRouter', __( 'API key', 'perxel-ai-translate' ), __( 'Model id', 'perxel-ai-translate' ), __( 'Faster batched requests', 'perxel-ai-translate' ), __( 'Homepage benchmark', 'perxel-ai-translate' ), __( 'Compatibility', 'perxel-ai-translate' ), __( 'Reset settings to defaults', 'perxel-ai-translate' ) ),
+				'keywords' => array( 'OpenRouter', 'Anthropic', __( 'Provider', 'perxel-ai-translate' ), __( 'API key', 'perxel-ai-translate' ), __( 'Model id', 'perxel-ai-translate' ), __( 'Faster batched requests', 'perxel-ai-translate' ), __( 'Homepage benchmark', 'perxel-ai-translate' ), __( 'Compatibility', 'perxel-ai-translate' ), __( 'Reset settings to defaults', 'perxel-ai-translate' ) ),
 			),
 		);
 	}
@@ -423,7 +424,7 @@ class Admin {
 
 	public function render_settings() {
 		$vars = array(
-			'settings'      => Settings::all(),
+			'settings'      => Settings::active(),
 			'model'         => Settings::model(),
 			'environment'   => self::environment(),
 			'compatibility' => self::compatibility(),
@@ -471,7 +472,7 @@ class Admin {
 
 		// phpcs:ignore WordPress.Security.NonceVerification.Missing -- nonce checked above; sanitised in Settings::sanitize().
 		$raw = wp_unslash( $_POST );
-		Settings::update( Settings::sanitize( is_array( $raw ) ? $raw : array() ) );
+		Settings::replace( Settings::sanitize( is_array( $raw ) ? $raw : array() ) );
 
 		wp_safe_redirect(
 			add_query_arg(
@@ -482,6 +483,23 @@ class Admin {
 				admin_url( 'admin.php' )
 			)
 		);
+		exit;
+	}
+
+	/**
+	 * Switch the active provider. Only the provider changes; each provider
+	 * keeps its own key and model.
+	 */
+	public function handle_set_provider() {
+		if ( ! current_user_can( 'manage_options' ) ) {
+			wp_die( esc_html__( 'You are not allowed to do this.', 'perxel-ai-translate' ) );
+		}
+		check_admin_referer( 'pxat_set_provider' );
+
+		$provider = isset( $_POST['provider'] ) ? sanitize_key( wp_unslash( $_POST['provider'] ) ) : '';
+		Settings::update( array( 'provider' => Provider::ANTHROPIC === $provider ? Provider::ANTHROPIC : Provider::OPENROUTER ) );
+
+		wp_safe_redirect( add_query_arg( array( 'page' => self::PAGE_SETTINGS ), admin_url( 'admin.php' ) ) );
 		exit;
 	}
 
@@ -561,7 +579,7 @@ class Admin {
 		}
 
 		$api_key = isset( $_POST['api_key'] ) ? sanitize_text_field( wp_unslash( $_POST['api_key'] ) ) : '';
-		$result  = OpenRouter::test_api_key( $api_key );
+		$result  = Provider::test_api_key( $api_key );
 
 		if ( is_wp_error( $result ) ) {
 			// The stored key is only "verified" as long as it stays the tested one.
@@ -613,13 +631,20 @@ class Admin {
 		}
 
 		$model_id = isset( $_POST['model_id'] ) ? sanitize_text_field( wp_unslash( $_POST['model_id'] ) ) : '';
-		$result   = OpenRouter::test_model( $model_id );
+		$result   = Provider::test_model( $model_id );
 
 		if ( is_wp_error( $result ) ) {
 			if ( Settings::model()['id'] === $model_id ) {
 				Settings::update( array( 'model_verified' => false ) );
 			}
 			wp_send_json_error( array( 'message' => $result->get_error_message() ) );
+		}
+
+		// A model the built-in price table does not know comes back with no price:
+		// keep whatever rates were typed in.
+		if ( $result['input'] <= 0 && Provider::ANTHROPIC === Settings::provider() ) {
+			$result['input']  = Settings::model()['input'];
+			$result['output'] = Settings::model()['output'];
 		}
 
 		// Remember the model and its live pricing / limits.
@@ -663,9 +688,10 @@ class Admin {
 	 */
 	public static function environment() {
 		$languages = Wpml::get_active_languages();
-		$settings  = Settings::all();
+		$settings  = Settings::active();
 
 		return array(
+			'provider'      => Provider::choices()[ Settings::provider() ],
 			'wpml_active'   => defined( 'ICL_SITEPRESS_VERSION' ),
 			'wpml_version'  => defined( 'ICL_SITEPRESS_VERSION' ) ? ICL_SITEPRESS_VERSION : '',
 			'wpml_tested'   => '4.9.7',
@@ -679,6 +705,7 @@ class Admin {
 			'max_execution' => (int) ini_get( 'max_execution_time' ),
 			'acf'           => class_exists( 'ACF' ) || function_exists( 'get_field' ),
 			'rankmath'      => defined( 'RANK_MATH_VERSION' ),
+			'yoast'         => defined( 'WPSEO_VERSION' ),
 		);
 	}
 
@@ -692,10 +719,11 @@ class Admin {
 	 * @return array[] Each: [ name, tested (string), active (bool), version (string), note ].
 	 */
 	public static function compatibility() {
-		$acf_active = class_exists( 'ACF' ) || function_exists( 'get_field' );
-		$rm_active  = defined( 'RANK_MATH_VERSION' );
-		$rmp_active = defined( 'RANK_MATH_PRO_VERSION' );
-		$vc_active  = defined( 'WPB_VC_VERSION' );
+		$acf_active   = class_exists( 'ACF' ) || function_exists( 'get_field' );
+		$rm_active    = defined( 'RANK_MATH_VERSION' );
+		$rmp_active   = defined( 'RANK_MATH_PRO_VERSION' );
+		$vc_active    = defined( 'WPB_VC_VERSION' );
+		$yoast_active = defined( 'WPSEO_VERSION' );
 
 		return array(
 			array(
@@ -718,6 +746,13 @@ class Admin {
 				'active'  => $rmp_active,
 				'version' => $rmp_active ? RANK_MATH_PRO_VERSION : '',
 				'note'    => __( 'Runs alongside the Pro add-on; the same Rank Math meta fields are translated.', 'perxel-ai-translate' ),
+			),
+			array(
+				'name'    => __( 'Yoast SEO', 'perxel-ai-translate' ),
+				'tested'  => '29.0',
+				'active'  => $yoast_active,
+				'version' => $yoast_active ? WPSEO_VERSION : '',
+				'note'    => __( 'SEO title, meta description, focus keyword and social meta of posts and terms. %%placeholders%% are kept.', 'perxel-ai-translate' ),
 			),
 			array(
 				'name'    => __( 'WPBakery Page Builder', 'perxel-ai-translate' ),
@@ -756,10 +791,10 @@ class Admin {
 			'post_content' => (string) $post->post_content,
 		);
 
-		$system_chars = mb_strlen( OpenRouter::build_system_prompt( Settings::get( 'prompt' ), 'en', 'xx' ) );
-		$estimate     = OpenRouter::estimate_job_tokens( $payload, $system_chars );
+		$system_chars = mb_strlen( Provider::build_system_prompt( Settings::get( 'prompt' ), 'en', 'xx' ) );
+		$estimate     = Provider::estimate_job_tokens( $payload, $system_chars );
 
-		$cost = OpenRouter::estimate_cost(
+		$cost = Provider::estimate_cost(
 			$estimate['prompt_tokens'],
 			$estimate['completion_tokens'],
 			$model['input'],

@@ -65,7 +65,7 @@ bin/                        build-zip.sh, update-ui.sh - identical in every plug
 
 `includes/` is loaded by the `spl_autoload_register` in the main file (not
 Composer). `Plugin::instance()->boot()` on `plugins_loaded` (after WPML is
-confirmed) wires `Admin`, `BulkAction`, `AdminBar`.
+confirmed) wires `Admin`, `BulkAction`, `AdminBar` (and `Cli` under WP-CLI).
 
 ## Architecture
 
@@ -92,6 +92,23 @@ confirmed) wires `Admin`, `BulkAction`, `AdminBar`.
   failures are non-blocking warnings (`has_warning`); Custom mode's are hard
   errors (`has_apply_error`, item ends `error`, retryable). `process_items()` is
   the batched counterpart (one request for several posts, weighted usage split).
+- **`Provider`** - the one door to the AI provider: shared prompts, batch sizing,
+  token/cost estimates, and `client()` returning the `Client` (interface) chosen by
+  `Settings::provider()` - `OpenRouter` or `Anthropic`. Nothing else branches on the
+  provider. Settings store both providers side by side (OpenRouter under the plain
+  keys, Anthropic under `anthropic_*`); `Settings::get()/update()` take the logical
+  names (`api_key`, `model_id`, ...) and map them to the active provider.
+  `Anthropic::PRICES` is the built-in USD-per-1M price table (Anthropic's API has no
+  prices); the saved rates override it.
+- **`Blocks`** - block-editor content (`<!-- wp:... {json} -->`) split into readable
+  text segments; markup, comments and JSON are never sent and come back byte for byte.
+  `Fields::payload_for()` / `collapse()` wrap it for `Translator`. Copy in block
+  attributes is found by path (Nectar `content`/`text`/`image.alt`...) and, for
+  SCF/ACF blocks' `data`, by ACF field type (`acf_get_field`) or a heuristic.
+  `pxat_block_attribute_is_copy` filters the decision. No WP functions inside, so a
+  plain PHP script can test it on a real page.
+- **`Cli`** - `wp perxel-ai-translate run|runs|config`, registered only when WP_CLI;
+  same `Confirm::create_run()` / `Translator` path as the Run screen.
 - **`Confirm`** - the "Translation" screen (menu slug `pxat-confirm`, off the
   menu, reached only by redirect). The selection is *not* stored: entry points
   (`BulkAction`, `AdminBar` "Translate this page", `Progress` re-run) redirect
@@ -112,7 +129,8 @@ confirmed) wires `Admin`, `BulkAction`, `AdminBar`.
   `pxat-`; product name is the constant `PXAT_NAME` (no rebrand option).
 - **Text domain** `perxel-ai-translate` (= the slug). JS i18n via `wp.i18n`
   (`wp_set_script_translations`), handle deps include `wp-i18n`.
-- **Cost in USD** (`Format::cost()`), OpenRouter's native unit.
+- **Cost in USD** (`Format::cost()`). Real cost is computed from the response's
+  token usage times the run's snapshotted rates, for both providers.
 - **The AI model is a setting, never code.** `Settings::model()` returns
   `{id, label, input, output, context, max_output}` from the stored option;
   "Test model" (`OpenRouter::test_model()`) validates the id against
