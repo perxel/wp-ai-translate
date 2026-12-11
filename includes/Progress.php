@@ -165,7 +165,7 @@ class Progress {
 			'id'       => $post_id,
 			'title'    => $post->post_title,
 			'status'   => $post->post_status,
-			'edit_url' => get_edit_post_link( $post_id, 'raw' ),
+			'edit_url' => Wpml::edit_link( $post_id ),
 		);
 	}
 
@@ -200,8 +200,31 @@ class Progress {
 			'done'        => __( 'Done', 'perxel-ai-translate' ),
 			'error'       => __( 'Error', 'perxel-ai-translate' ),
 			'skipped'     => __( 'Skipped', 'perxel-ai-translate' ),
+			// Run statuses.
+			'running'     => __( 'Running', 'perxel-ai-translate' ),
+			'stopped'     => __( 'Stopped', 'perxel-ai-translate' ),
+			'paused'      => __( 'Paused', 'perxel-ai-translate' ),
 		);
 		return $labels[ $status ] ?? $status;
+	}
+
+	/**
+	 * Why a run stopped or paused, in words ('' when it didn't).
+	 *
+	 * @param array $run Run row.
+	 * @return string
+	 */
+	public static function stop_label( array $run ) {
+		$reasons = array(
+			'max_cost' => __( 'stopped at its cost limit', 'perxel-ai-translate' ),
+			'errors'   => __( 'paused after 3 failed posts in a row', 'perxel-ai-translate' ),
+			'user'     => __( 'paused: the user who started it can no longer run translations', 'perxel-ai-translate' ),
+		);
+		$reason  = (string) ( $run['stop_reason'] ?? '' );
+		if ( isset( $reasons[ $reason ] ) ) {
+			return $reasons[ $reason ];
+		}
+		return 'paused' === ( $run['status'] ?? '' ) ? __( 'paused', 'perxel-ai-translate' ) : '';
 	}
 
 	public static function render_status_cell( array $item ) {
@@ -341,15 +364,24 @@ class Progress {
 		$run_id = $run['id'];
 		$worker = wp_generate_uuid4();
 
+		// The background runner yields to this screen while it drives the run.
+		Background::browser_seen( $run_id );
+
 		if ( $run['batched'] ) {
 			$pending_ids   = Runs::peek_pending_ids( $run_id, Provider::MAX_BATCH_JOBS );
 			$pending_items = array_filter( array_map( array( 'Perxel_Ai_Translate\Runs', 'item' ), $pending_ids ) );
 			$group_ids     = Translator::select_batch_ids( $pending_items, $run );
-			$claimed       = Runs::claim_ids( $run_id, $worker, $group_ids );
 		} else {
-			$pending_ids = Runs::peek_pending_ids( $run_id, 1 );
-			$claimed     = Runs::claim_ids( $run_id, $worker, $pending_ids );
+			$group_ids = Runs::peek_pending_ids( $run_id, 1 );
 		}
+
+		// A run with a cost cap (started by an AI client) stops at it here too.
+		if ( $group_ids && Background::over_cap( $run, $group_ids ) ) {
+			Background::stop_capped( $run );
+			wp_send_json_success( self::payload( $run_id ) );
+		}
+
+		$claimed = Runs::claim_ids( $run_id, $worker, $group_ids );
 
 		if ( empty( $claimed ) ) {
 			// Nothing to claim. The payload's phase says why - 'complete' when

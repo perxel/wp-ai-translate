@@ -17,7 +17,7 @@ if ( ! defined( 'ABSPATH' ) ) {
  */
 class Db {
 
-	const SCHEMA_VERSION = 2;
+	const SCHEMA_VERSION = 3;
 	const VERSION_OPTION = 'pxat_db_version';
 
 	public static function runs() {
@@ -67,6 +67,9 @@ class Db {
 				batched TINYINT(1) NOT NULL DEFAULT 0,
 				status VARCHAR(20) NOT NULL DEFAULT 'running',
 				active_seconds DOUBLE NOT NULL DEFAULT 0,
+				origin VARCHAR(10) NOT NULL DEFAULT 'ui',
+				max_cost DECIMAL(14,6) NOT NULL DEFAULT 0,
+				stop_reason VARCHAR(20) NOT NULL DEFAULT '',
 				PRIMARY KEY  (id),
 				KEY created_at (created_at)
 			) {$charset_collate};"

@@ -21,7 +21,10 @@ class Runs {
 
 	// Keys stored inside the item `payload` JSON column, exposed flat on the
 	// hydrated item. Everything else is a real column.
-	const PAYLOAD_KEYS = array( 'fields', 'before', 'preview' );
+	const PAYLOAD_KEYS = array( 'fields', 'before', 'preview', 'est_cost' );
+
+	// Where a run was started: the admin screens, WP-CLI, or an AI client (Ai_Tools).
+	const ORIGINS = array( 'ui', 'cli', 'ai' );
 
 	const WRITE_LOCK            = 'pxat_ai_translate_write';
 	const STALE_SECONDS         = 90;
@@ -40,7 +43,8 @@ class Runs {
 	/**
 	 * @param array $data source_lang, dest_lang, data_mode, custom_types (array),
 	 *              batched (bool), and the model snapshot: model, model_label,
-	 *              input_rate, output_rate, max_output.
+	 *              input_rate, output_rate, max_output; optional origin (ui / cli / ai,
+	 *              default ui) and max_cost (USD, 0 = no cap).
 	 * @return int New run id.
 	 */
 	public static function create( array $data ) {
@@ -68,8 +72,10 @@ class Runs {
 				'batched'         => ! empty( $data['batched'] ) ? 1 : 0,
 				'status'          => 'running',
 				'active_seconds'  => 0,
+				'origin'          => in_array( $data['origin'] ?? 'ui', self::ORIGINS, true ) ? $data['origin'] : 'ui',
+				'max_cost'        => max( 0.0, (float) ( $data['max_cost'] ?? 0 ) ),
 			),
-			array( '%s', '%s', '%d', '%s', '%s', '%s', '%f', '%f', '%d', '%s', '%s', '%s', '%s', '%d', '%s', '%f' )
+			array( '%s', '%s', '%d', '%s', '%s', '%s', '%f', '%f', '%d', '%s', '%s', '%s', '%s', '%d', '%s', '%f', '%s', '%f' )
 		);
 
 		return (int) $wpdb->insert_id;
@@ -77,7 +83,8 @@ class Runs {
 
 	/**
 	 * @param int   $run_id Run id.
-	 * @param array $items  Each: source_post_id, dest_post_id, post_type, action, status, error_message, fields, before.
+	 * @param array $items  Each: source_post_id, dest_post_id, post_type, action, status, error_message, fields, before,
+	 *                      and optionally est_cost (USD, the estimate the cost cap is checked against).
 	 */
 	public static function add_items( $run_id, array $items ) {
 		global $wpdb;
@@ -90,6 +97,9 @@ class Runs {
 				'before'  => $item['before'] ?? array(),
 				'preview' => array(),
 			);
+			if ( isset( $item['est_cost'] ) ) {
+				$payload['est_cost'] = (float) $item['est_cost'];
+			}
 
 			// Hoisted out of the insert() call: the string 'create' inside a
 			// $wpdb call reads to PHPCS as a CREATE statement (SchemaChange).
@@ -127,6 +137,9 @@ class Runs {
 		$row['output_rate']    = (float) ( $row['output_rate'] ?? 0 );
 		$row['max_output']     = (int) ( $row['max_output'] ?? 0 );
 		$row['custom_types']   = '' !== $row['custom_types'] ? explode( ',', $row['custom_types'] ) : array();
+		$row['origin']         = (string) ( $row['origin'] ?? 'ui' );
+		$row['max_cost']       = (float) ( $row['max_cost'] ?? 0 );
+		$row['stop_reason']    = (string) ( $row['stop_reason'] ?? '' );
 		return $row;
 	}
 
@@ -187,6 +200,173 @@ class Runs {
 	}
 
 	/**
+	 * Set a run's status and why it stopped (max_cost, errors, user, or '').
+	 *
+	 * @param int    $run_id Run id.
+	 * @param string $status running / done / stopped / paused.
+	 * @param string $reason Stop reason.
+	 */
+	public static function set_stop( $run_id, $status, $reason ) {
+		global $wpdb;
+		$wpdb->update( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+			Db::runs(),
+			array(
+				'status'      => (string) $status,
+				'stop_reason' => (string) $reason,
+				'updated_at'  => current_time( 'mysql' ),
+			),
+			array( 'id' => $run_id ),
+			array( '%s', '%s', '%s' ),
+			array( '%d' )
+		);
+	}
+
+	/**
+	 * Make $user the run's owner (the background runner writes as the owner).
+	 *
+	 * @param int      $run_id Run id.
+	 * @param \WP_User $user   New owner.
+	 */
+	public static function set_owner( $run_id, $user ) {
+		global $wpdb;
+		$wpdb->update( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+			Db::runs(),
+			array(
+				'created_by'      => (int) $user->ID,
+				'created_by_name' => (string) $user->display_name,
+				'updated_at'      => current_time( 'mysql' ),
+			),
+			array( 'id' => $run_id ),
+			array( '%d', '%s', '%s' ),
+			array( '%d' )
+		);
+	}
+
+	/**
+	 * End a run: every item still waiting (pending, or being translated right
+	 * now) is skipped with $message, and the run is 'stopped'. Posts already
+	 * written stay. An item mid-translation finishes and records its result.
+	 *
+	 * @param int    $run_id  Run id.
+	 * @param string $message Why, shown on each skipped item.
+	 * @return int Items skipped.
+	 */
+	public static function cancel( $run_id, $message ) {
+		global $wpdb;
+
+		$wpdb->query( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+			$wpdb->prepare(
+				"UPDATE %i SET status = 'skipped', error_message = %s, updated_at = %s
+				 WHERE run_id = %d AND status IN ('pending','translating')",
+				Db::items(),
+				(string) $message,
+				current_time( 'mysql' ),
+				$run_id
+			)
+		);
+		$skipped = (int) $wpdb->rows_affected;
+		self::set_status( $run_id, 'stopped' );
+
+		return $skipped;
+	}
+
+	/**
+	 * @param int $run_id Run id.
+	 * @return float What the run has cost so far (USD).
+	 */
+	public static function spent( $run_id ) {
+		return (float) self::counts( $run_id )['cost_usd'];
+	}
+
+	/**
+	 * Unfinished runs (status running or paused) started from $origin.
+	 *
+	 * @param string $origin ui / cli / ai.
+	 * @return int[] Run ids, oldest first.
+	 */
+	public static function unfinished_ids( $origin ) {
+		global $wpdb;
+
+		$ids = $wpdb->get_col( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+			$wpdb->prepare(
+				"SELECT id FROM %i WHERE origin = %s AND status IN ('running','paused') ORDER BY id ASC",
+				Db::runs(),
+				(string) $origin
+			)
+		);
+
+		return array_map( 'intval', $ids ? $ids : array() );
+	}
+
+	/**
+	 * The unfinished run (any origin) that still has this source post waiting
+	 * (pending or translating) for this language.
+	 *
+	 * @param int    $source_post_id Source post id.
+	 * @param string $dest_lang      Language code.
+	 * @return int Run id, 0 when none.
+	 */
+	public static function waiting_run( $source_post_id, $dest_lang ) {
+		global $wpdb;
+
+		return (int) $wpdb->get_var( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+			$wpdb->prepare(
+				"SELECT r.id FROM %i r INNER JOIN %i i ON i.run_id = r.id
+				 WHERE i.source_post_id = %d AND r.dest_lang = %s AND i.status IN ('pending','translating')
+				 AND r.status IN ('running','paused')
+				 ORDER BY r.id DESC LIMIT 1",
+				Db::runs(),
+				Db::items(),
+				$source_post_id,
+				(string) $dest_lang
+			)
+		);
+	}
+
+	/**
+	 * When this plugin last wrote a translation of the post into the language:
+	 * the newest 'done' item's updated_at (site time).
+	 *
+	 * @param int    $source_post_id Source post id.
+	 * @param string $dest_lang      Language code.
+	 * @return string Site-local datetime, '' when it never did.
+	 */
+	public static function last_done_at( $source_post_id, $dest_lang ) {
+		global $wpdb;
+
+		return (string) $wpdb->get_var( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+			$wpdb->prepare(
+				"SELECT MAX(i.updated_at) FROM %i i INNER JOIN %i r ON r.id = i.run_id
+				 WHERE i.source_post_id = %d AND r.dest_lang = %s AND i.status = 'done'",
+				Db::items(),
+				Db::runs(),
+				$source_post_id,
+				(string) $dest_lang
+			)
+		);
+	}
+
+	/**
+	 * A MySQL named lock, without waiting.
+	 *
+	 * @param string $name Lock name.
+	 * @return bool Whether this request now holds it (GET_LOCK answered 1).
+	 */
+	public static function try_lock( $name ) {
+		global $wpdb;
+		$locked = $wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK(%s, %d)', (string) $name, 0 ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+		return '1' === (string) $locked;
+	}
+
+	/**
+	 * @param string $name Lock name taken with try_lock().
+	 */
+	public static function release_lock( $name ) {
+		global $wpdb;
+		$wpdb->get_var( $wpdb->prepare( 'SELECT RELEASE_LOCK(%s)', (string) $name ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+	}
+
+	/**
 	 * Flip a run to 'done' once no item is left pending or translating.
 	 *
 	 * @param int $run_id Run id.
@@ -198,7 +378,8 @@ class Runs {
 
 		if ( $done ) {
 			$run = self::get( $run_id );
-			if ( $run && 'done' !== $run['status'] ) {
+			// A stopped run (cancelled, or stopped at its cost cap) keeps saying so.
+			if ( $run && ! in_array( $run['status'], array( 'done', 'stopped' ), true ) ) {
 				self::set_status( $run_id, 'done' );
 				Links::localize_run( $run );
 			}
@@ -268,6 +449,7 @@ class Runs {
 		$item['fields']            = $payload['fields'] ?? array();
 		$item['before']            = $payload['before'] ?? array();
 		$item['preview']           = $payload['preview'] ?? array();
+		$item['est_cost']          = (float) ( $payload['est_cost'] ?? 0 );
 
 		return $item;
 	}

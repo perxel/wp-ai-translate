@@ -80,6 +80,33 @@ volume and cost.
 - **Faster batched requests** (on by default) sends several short posts per
   model request; turn it off to translate one post per request.
 
+## Works with Perxel WP MCP
+
+With [Perxel WP MCP](https://perxel.com/) active as well, AI assistants
+connected to your site (Claude, ChatGPT, Claude Code, the plugin's own chat)
+can use this plugin as a set of tools, as the logged-in user:
+
+- see the site's languages and which posts are translated, missing a
+  translation or outdated (the original changed after it was translated);
+- estimate what translating some posts would cost, without spending anything;
+- start a translation (administrators only, switched off until an
+  administrator turns it on in Perxel WP MCP's Abilities): a spending limit
+  (`max_cost`, in USD) is required, the request is refused when the estimate is
+  above it or the API key has too little credit left, and the run stops itself
+  at the limit;
+- follow, cancel or resume those runs. Every run is in **History** like any other.
+
+New translations are created as drafts, as from the admin screens.
+
+## Background runs need WP-Cron
+
+A translation started by an AI assistant runs in the background, with no
+browser open, in short steps scheduled through WP-Cron. For steady progress,
+call `wp-cron.php` from a real server cron every minute (and optionally set
+`DISABLE_WP_CRON`); without one, WP-Cron only runs when someone visits the
+site, and an assistant checking on the run counts as a visit. Runs started from
+the admin screens work as before.
+
 ## Requirements
 
 - WordPress 6.2+, PHP 7.4+
@@ -119,6 +146,7 @@ wp perxel-ai-translate run --run=7        # continue an interrupted run
 wp perxel-ai-translate terms --lang=en --dry-run   # translate whole taxonomies (terms of a run are done with it)
 wp perxel-ai-translate links --lang=en   # point internal links in translated content at the translated pages
 wp perxel-ai-translate runs               # latest runs with their cost
+wp perxel-ai-translate tick               # move background runs along now
 wp perxel-ai-translate config             # show / set provider, key, model, notes
 ```
 

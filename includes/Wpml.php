@@ -21,6 +21,14 @@ class Wpml {
 		return is_array( $languages ) ? $languages : array();
 	}
 
+	/**
+	 * @return string[] Codes of the languages WPML hides from visitors.
+	 */
+	public static function hidden_languages() {
+		$hidden = apply_filters( 'wpml_setting', array(), 'hidden_languages' );
+		return is_array( $hidden ) ? array_values( array_map( 'strval', $hidden ) ) : array();
+	}
+
 	public static function get_default_language() {
 		return apply_filters( 'wpml_default_language', null );
 	}
@@ -127,5 +135,28 @@ class Wpml {
 			return $languages[ $code ]['native_name'];
 		}
 		return $code;
+	}
+
+	/**
+	 * A post's edit link ('raw'), safe on any request. WPML hooks get_edit_post_link and its
+	 * filter calls its translation manager, which WPML doesn't load on every request (Perxel WP
+	 * MCP's short MCP addresses /mcp and /editor-mcp): there it throws "Call to a member function
+	 * filter_translation_status() on null". Then the plain link is given, to a user who may edit.
+	 *
+	 * @param int $post_id Post ID.
+	 * @return string Empty when the user can't edit the post.
+	 */
+	public static function edit_link( $post_id ) {
+		$post_id = (int) $post_id;
+		try {
+			return (string) get_edit_post_link( $post_id, 'raw' );
+		} catch ( \Throwable $e ) {
+			global $wp_current_filter;
+			// The failed filter never popped itself off the stack (doing_filter() would lie after).
+			if ( is_array( $wp_current_filter ) && 'get_edit_post_link' === end( $wp_current_filter ) ) {
+				array_pop( $wp_current_filter );
+			}
+			return current_user_can( 'edit_post', $post_id ) ? admin_url( 'post.php?post=' . $post_id . '&action=edit' ) : '';
+		}
 	}
 }

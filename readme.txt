@@ -36,9 +36,17 @@ It is aimed at sites that already run **WPML** and want to translate a lot of co
 
 **Faster batched requests** (on by default in Settings) sends several short posts per model request; turn it off to translate one post per request.
 
+**Works with Perxel WP MCP**
+
+With Perxel WP MCP active as well, AI assistants connected to your site (Claude, ChatGPT, Claude Code, the plugin's own chat) can use this plugin as tools, as the logged-in user: see the site's languages and which posts are translated, missing or outdated; estimate a translation's cost without spending anything; start a translation (administrators only, switched off until an administrator turns it on in Perxel WP MCP's Abilities), always with a spending limit in USD - refused when the estimate is above it or the API key has too little credit, and stopped at the limit; and follow, cancel or resume those runs. New translations are created as drafts. Every run is in History like any other.
+
+**Background runs need WP-Cron**
+
+A translation started by an AI assistant runs in the background, with no browser open, in short steps scheduled through WP-Cron. For steady progress, call `wp-cron.php` from a real server cron every minute; without one, WP-Cron only runs when someone visits the site (an assistant checking on the run counts as a visit). Runs started from the admin screens work as before.
+
 **WP-CLI**
 
-Run translations from a shell with `wp perxel-ai-translate run --lang=en --post_type=page --dry-run` (estimate only), then without `--dry-run`. Options: `--ids`, `--max-cost`, `--batch`, `--force`, `--run=<id>` to continue a run. Posts that already have a translation are skipped, so running the same command again resumes. `wp perxel-ai-translate terms --lang=en` translates whole taxonomies, `wp perxel-ai-translate links --lang=en` points the internal links of translated content at the translated pages, `wp perxel-ai-translate runs` lists runs with their cost, and `wp perxel-ai-translate config` shows or sets the provider, key, model and translation notes.
+Run translations from a shell with `wp perxel-ai-translate run --lang=en --post_type=page --dry-run` (estimate only), then without `--dry-run`. Options: `--ids`, `--max-cost`, `--batch`, `--force`, `--run=<id>` to continue a run. Posts that already have a translation are skipped, so running the same command again resumes. `wp perxel-ai-translate terms --lang=en` translates whole taxonomies, `wp perxel-ai-translate links --lang=en` points the internal links of translated content at the translated pages, `wp perxel-ai-translate runs` lists runs with their cost, `wp perxel-ai-translate tick` moves background runs along now, and `wp perxel-ai-translate config` shows or sets the provider, key, model and translation notes.
 
 **Requirements**
 

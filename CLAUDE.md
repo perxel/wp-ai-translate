@@ -53,6 +53,10 @@ perxel-ai-translate.php     Main file: constants, autoloader, UI-kit loader, boo
 uninstall.php               Drops the option + custom tables on delete
 includes/*.php              One PSR-4-ish class per concern, namespace Perxel_Ai_Translate\
 includes/views/*.php        Dumb admin templates, fed vars by the screen classes
+includes/Background.php     The background runner (WP-Cron ticks) for runs started by an AI client
+includes/Ai_Tools.php       Perxel WP MCP tools (module API 1); loaded only inside pxwm_register_tools
+tests/                      Dev-only checks (not shipped, not linted): wp/*.php for `wp eval-file`,
+                            headless/*.mjs over MCP, local-run.sh (the whole local block)
 assets/js, assets/css       Admin-only JS/CSS (plugin-specific; layout comes from the kit)
 vendor/perxel-ui/           Shared admin-UI kit - vendored, see below
 languages/                  .pot template
@@ -65,7 +69,8 @@ bin/                        build-zip.sh, update-ui.sh - identical in every plug
 
 `includes/` is loaded by the `spl_autoload_register` in the main file (not
 Composer). `Plugin::instance()->boot()` on `plugins_loaded` (after WPML is
-confirmed) wires `Admin`, `BulkAction`, `AdminBar` (and `Cli` under WP-CLI).
+confirmed) wires `Admin`, `BulkAction`, `AdminBar`, `Background` (and `Cli` under WP-CLI),
+and hooks `Ai_Tools::register()` on Perxel WP MCP's `pxwm_register_tools`.
 
 ## Architecture
 
@@ -134,6 +139,60 @@ confirmed) wires `Admin`, `BulkAction`, `AdminBar` (and `Cli` under WP-CLI).
 - **`Progress`** - browser loop: `assets/js/progress.js` calls `pxat_process`
   until the run is done; the AJAX responses carry **pre-rendered cell HTML**
   (`Progress::with_snapshots`) so the JS never templates a row itself.
+  `ajax_process()` also sets the transient `pxat_browser_<run>` (25 s; the
+  background runner yields to it) and checks `Background::over_cap()` before
+  claiming, so a capped run can't be pushed past its cap from the browser.
+- **Run model** (schema 3): `pxat_runs.origin` (`ui` / `cli` / `ai`),
+  `max_cost` (USD, 0 = no cap), `stop_reason` (`max_cost`, `errors`, `user`, '');
+  run status `running` / `done` / `stopped` / `paused`; each item's payload
+  carries `est_cost` (the same estimate `build_plan()` makes, written by
+  `create_run()`). `Runs::cancel()` is the one cancel (the History / Progress
+  button and the tool, through `Background::cancel()`); `maybe_finish()` never
+  turns a `stopped` run into `done`. `Db::maybe_upgrade()` runs on every
+  `init` (cron, CLI and REST write the new columns too).
+- **Perxel WP MCP tools** (`Ai_Tools`, plan 009 of wp-mcp): group
+  `translate` ("Translation", after `seo`), module `perxel-ai-translate`.
+  `translation_languages`, `translation_status` (`outdated` basis: `pat_run` =
+  the newest `done` item for that source and language, else `post_dates`),
+  `estimate_translation` (`Confirm::build_plan()` per post type and language)
+  are `edit_posts` + `edit_post` on each post, on by default.
+  `translate_posts` (`manage_options`, **off by default**: it spends money):
+  `max_cost` required (> 0, <= 25, filter `pxat_ai_max_cost_ceiling`), refused
+  over the estimate or the key's credit (`Provider::key_budget()`), at most 10
+  runs per call and 5 unfinished `ai` runs, a post already waiting in a run for
+  that language refused; existing translations skipped unless `overwrite`; one
+  run per (post type, language), each capped at its share of `max_cost` by
+  estimate; returns at once. `get_translation_run` / `list_translation_runs`
+  (nudge idle runs), `cancel_translation_run`, `resume_translation_run` (a
+  `paused` run; `retry_errors`; the resumer becomes owner after a `user`
+  pause): `manage_options`. Writes return `changes` (Perxel WP MCP's audit
+  row). Guard: `api_ok()` = `pxwm_loaded` fired and module API exactly 1
+  (filter `pxat_wp_mcp_api_version`); otherwise nothing registers and the
+  Settings screen shows `Ai_Tools::notice()`. Only `\Perxel_Wp_Mcp\Api` and
+  the registry are called.
+- **Background runner** (`Background`): WP-Cron single events `pxat_bg_tick`
+  (arg: run id). `start()` schedules one now and `spawn_cron()`s (filter
+  `pxat_bg_spawn_cron` off in tests). `tick()` returns `done` / `yielded` /
+  `locked` / `capped` / `paused` / `more`: run running with work left -> a
+  MySQL `GET_LOCK('pxat_bg_<run>', 0)` (`Runs::try_lock()`, result checked) ->
+  yield 30 s to a browser on the Progress screen -> act as the run's creator
+  (gone or no `manage_options`: pause, `user`) -> `set_time_limit(180)`,
+  stale reclaim -> loop for the time box (40 s, filter `pxat_bg_time_box`,
+  at most half of `max_execution_time`): the same chunk as the browser loop,
+  **cost guard** (spent + the chunk's `est_cost` > cap: stop, the rest skipped
+  "Stopped: cost limit reached ($x of $y).", `max_cost`; may end one chunk
+  over), `claim_ids()`, process, 3 failed posts in a row -> `paused`,
+  `errors`, not rescheduled -> work left: reschedule in 2 s. State (last
+  tick, error streak) in the non-autoloaded option `pxat_bg_state`.
+  `nudge()`: a running `ai` run with no tick for 90 s is rescheduled when a
+  tool reads it (a site whose cron needs traffic). Why not Action Scheduler:
+  ~1.5 MB of vendored code in a dependency-free .org plugin, and its queue
+  runs on WP-Cron / loopback anyway; PAT already has its own tables, log,
+  stale reclaim and History. The claim is the guarantee (an item is never
+  processed twice); lock and yield are only about rate. Deactivation clears
+  every `pxat_bg_tick`; uninstall also deletes `pxat_bg_state` and the
+  `pxat_browser_*` transients. `wp perxel-ai-translate tick [--run=<id>]`
+  runs one tick now (system cron, tests).
 
 ## Conventions
 
@@ -208,11 +267,21 @@ so its `ignore-codes` (in `lint.yml`) repeats
 the two documented `PrefixAllGlobals` false positives: the `wpml_*` hook names
 (WPML's API) and view-template variables.
 
-There is no WP/WPML in the lint environment - `phpcs` and `php -l` verify syntax and
-style only. `tests/` holds plain-PHP scripts (`php tests/test-*.php`, not shipped, not
+There is no WP/WPML in the lint environment - `phpcs` and `php -l` verify
+syntax and style only (`tests/` is excluded from phpcs and from the zip).
+Behaviour is checked on a WPML site: `tests/local-run.sh` (run from this
+folder on the perxel-theme DDEV, inside Perxel WP MCP's site lock:
+`<wp-mcp>/tests/headless/locked.sh perl -e 'alarm shift; exec @ARGV' 1800 sh
+tests/local-run.sh`) installs WPML (wp-vault) and this build, copies the stub
+provider `tests/wp/stub-provider.php` into mu-plugins (canned `[vi] `
+translations, fake usage, switches for sleep / price / 429 / credit), runs
+`tests/wp/run-model.php`, `tests/wp/ai-tools.php` and
+`tests/headless/ai-tools.mjs` (MCP, two logins), and tears everything down.
+
+`tests/` also holds plain-PHP scripts (`php tests/test-*.php`, not shipped, not
 run by CI) over a tiny in-memory WPML (`tests/bootstrap.php`) for the logic that
 bites: term remap, term items, link replacement, untranslated-title retry. Run them
-after touching those. Behaviour still has to be smoke-tested on a real WPML site.
+after touching those. The real-WPML check is `tests/local-run.sh` above.
 
 ## WordPress.org / Plugin Check compliance
 
@@ -229,6 +298,7 @@ Rules that are not obvious and cost real time when re-derived per plugin:
 | Escape late, never suppress `EscapeOutput`. Kit markup goes through `Admin::kit()` = `wp_kses( $html, Perxel_UI::allowed_html() )`; other pre-built HTML (progress cells, Confirm's plan column) through `wp_kses( $html, Admin::inline_html() )`. No inline `on*` handlers in kit markup (kses strips them) - wire them in JS | Review of 2026-09-22 flagged file-wide `phpcs:disable`; review of 2026-09-23 flagged even per-line `echo $html; // phpcs:ignore ... escaped earlier`. `bin/check-suppressions.sh` (run by `composer run lint`, so CI) fails on both |
 | No `'suppress_filters' => true` (Plugin Check **error**). `get_posts()` already defaults to it; to read terms across WPML languages use `Wpml::switch_language( 'all' )` and restore | error-level `WordPressVIPMinimum...SuppressFilters_suppress_filters` |
 | A MySQL `GET_LOCK` result must be checked; skip the guarded work when it isn't `1` | reviewer flagged an ignored lock result as a race condition |
+| Perxel WP MCP's hook names (`pxwm_register_tools`, `pxwm_loaded`) count as another plugin's hooks: `phpcs.xml.dist` excludes `NonPrefixedHooknameFound` for `includes/Plugin.php` and `includes/Ai_Tools.php`, and `lint.yml` keeps the code in `ignore-codes` | the same two-place rule as WPML's `wpml_*` |
 
 The split that bites: **Plugin Check runs its own ruleset, not `phpcs.xml.dist`.**
 Any suppression for a documented false positive goes in *both* places -
