@@ -208,7 +208,8 @@ switch ( $pxat_phase ) {
 		);
 		pxat_t_ok( 2, 'the 8 tools are registered in group translate', 8 === count( $ours ), array_keys( $ours ) );
 		$groups = \Perxel_Wp_Mcp\Tools::groups();
-		pxat_t_ok( 2, 'group "Translation" right after SEO', isset( $groups['translate'] ) && 'Translation' === $groups['translate'] && array_search( 'translate', array_keys( $groups ), true ) === array_search( 'seo', array_keys( $groups ), true ) + 1, $groups );
+		$prev   = isset( $groups['languages'] ) ? 'languages' : 'seo'; // Perxel WP MCP's Languages group (plan 008) sits right after SEO.
+		pxat_t_ok( 2, "group \"Translation\" right after {$prev}", isset( $groups['translate'] ) && 'Translation' === $groups['translate'] && array_search( 'translate', array_keys( $groups ), true ) === array_search( $prev, array_keys( $groups ), true ) + 1, $groups );
 		$caps = array();
 		foreach ( $ours as $name => $d ) {
 			$caps[ $name ] = $d['cap'];
