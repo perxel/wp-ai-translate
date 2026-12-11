@@ -381,6 +381,7 @@ class Runs {
 			// A stopped run (cancelled, or stopped at its cost cap) keeps saying so.
 			if ( $run && ! in_array( $run['status'], array( 'done', 'stopped' ), true ) ) {
 				self::set_status( $run_id, 'done' );
+				Links::localize_run( $run );
 			}
 		}
 

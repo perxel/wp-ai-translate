@@ -169,8 +169,20 @@ class Progress {
 		);
 	}
 
-	public static function render_post_cell( $post_id ) {
-		$snap = self::post_snapshot( $post_id );
+	/**
+	 * The source or destination of an item: a post, or a term for a term item.
+	 *
+	 * @param array  $item Item.
+	 * @param string $side 'source' or 'dest'.
+	 * @return array|null
+	 */
+	public static function item_snapshot( array $item, $side ) {
+		$id = (int) ( 'dest' === $side ? $item['dest_post_id'] : $item['source_post_id'] );
+		return Terms::is_item( $item ) ? Terms::snapshot( $id, Terms::taxonomy_of( $item['post_type'] ) ) : self::post_snapshot( $id );
+	}
+
+	public static function render_post_cell( $post_id, $snap = false ) {
+		$snap = false === $snap ? self::post_snapshot( $post_id ) : $snap;
 		if ( ! $snap ) {
 			return '&mdash;';
 		}
@@ -247,7 +259,7 @@ class Progress {
 			$out .= '<button type="button" class="button button-small pxat-view" data-item-id="' . esc_attr( $item['id'] ) . '">' . esc_html__( 'View', 'perxel-ai-translate' ) . '</button> ';
 		}
 
-		$dest = self::post_snapshot( $item['dest_post_id'] );
+		$dest = self::item_snapshot( $item, 'dest' );
 		if ( $dest && $dest['edit_url'] ) {
 			$out .= '<a class="button button-small" href="' . esc_url( $dest['edit_url'] ) . '" target="_blank" rel="noopener">' . esc_html__( 'Edit', 'perxel-ai-translate' ) . '</a>';
 		}
@@ -263,11 +275,11 @@ class Progress {
 	 * @return array
 	 */
 	public static function with_snapshots( array $item ) {
-		$item['source_post'] = self::post_snapshot( $item['source_post_id'] );
-		$item['dest_post']   = self::post_snapshot( $item['dest_post_id'] );
+		$item['source_post'] = self::item_snapshot( $item, 'source' );
+		$item['dest_post']   = self::item_snapshot( $item, 'dest' );
 		$item['html']        = array(
-			'source' => self::render_post_cell( $item['source_post_id'] ),
-			'dest'   => self::render_post_cell( $item['dest_post_id'] ),
+			'source' => self::render_post_cell( $item['source_post_id'], $item['source_post'] ),
+			'dest'   => self::render_post_cell( $item['dest_post_id'], $item['dest_post'] ),
 			'status' => self::render_status_cell( $item ),
 			'note'   => self::render_note_cell( $item ),
 			'action' => self::render_action_cell( $item ),
@@ -462,6 +474,9 @@ class Progress {
 		$post_ids  = array();
 		$post_type = '';
 		foreach ( Runs::items( $run_id ) as $item ) {
+			if ( Terms::is_item( $item ) ) {
+				continue; // Terms come back with their posts.
+			}
 			if ( $item['source_post_id'] && ! in_array( $item['source_post_id'], $post_ids, true ) ) {
 				$post_ids[] = $item['source_post_id'];
 				$post_type  = $item['post_type'];

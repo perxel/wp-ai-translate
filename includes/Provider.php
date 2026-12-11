@@ -86,11 +86,12 @@ class Provider {
 	 * @param string   $dest_lang   Destination WPML language code.
 	 * @param string   $model_id    Model id.
 	 * @param callable $log         Optional status callback.
+	 * @param string   $extra       Extra instructions for this request only, after the saved notes.
 	 * @return array|WP_Error {results: job_id => {field_key => translated text}, usage: {...}} on success.
 	 */
-	public static function translate_batch( array $payload, $source_lang, $dest_lang, $model_id, $log = null ) {
+	public static function translate_batch( array $payload, $source_lang, $dest_lang, $model_id, $log = null, $extra = '' ) {
 		$result = self::client()->send(
-			self::build_batch_system_prompt( Settings::get( 'prompt' ), $source_lang, $dest_lang ),
+			self::build_batch_system_prompt( trim( (string) Settings::get( 'prompt' ) . "\n" . $extra ), $source_lang, $dest_lang ),
 			wp_json_encode( $payload, JSON_UNESCAPED_UNICODE ),
 			$model_id,
 			self::BATCH_TIMEOUT,
@@ -167,6 +168,7 @@ class Provider {
 			. 'HTML tags and page-builder shortcodes (e.g. [vc_row], [vc_column][/vc_column]); preserve '
 			. 'all tags, shortcodes and their attributes exactly as-is, only translate the human-readable text '
 			. 'content between/inside them. Keep %%placeholders%% (e.g. %%sitename%%) exactly as they are. '
+			. 'Translate every title and heading, including ones written in capitals: never return a text unchanged unless it is only a brand or proper name, or already in the target language. '
 			. 'Return ONLY a single JSON object with the same keys as the input and '
 			. 'translated string values, no extra commentary, no markdown code fences.';
 
@@ -193,7 +195,8 @@ class Provider {
 			. 'Some values contain HTML tags and page-builder shortcodes (e.g. [vc_row], '
 			. '[vc_column][/vc_column]); preserve all tags, shortcodes and their attributes exactly as-is, only '
 			. 'translate the human-readable text content between/inside them. Keep %%placeholders%% (e.g. %%sitename%%) '
-			. 'exactly as they are. Return ONLY a single JSON object '
+			. 'exactly as they are. Translate every title and heading, including ones written in capitals: never return a '
+			. 'text unchanged unless it is only a brand or proper name, or already in the target language. Return ONLY a single JSON object '
 			. 'with the same item IDs, each mapped to an object with the same field keys and translated string '
 			. 'values, no extra commentary, no markdown code fences.';
 

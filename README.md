@@ -74,8 +74,9 @@ volume and cost.
 - Translates: title and slug, excerpt and content (HTML and page-builder
   shortcodes such as `[vc_row]` are preserved - only the readable text is sent),
   ACF text / textarea / WYSIWYG fields including nested Groups, Repeaters and
-  Flexible Content, Rank Math and Yoast SEO fields, block-editor content (Nectar Blocks and custom ACF/SCF blocks included), taxonomy terms (remapped to their WPML
-  translations), and the featured image.
+  Flexible Content, Rank Math and Yoast SEO fields, block-editor content (Nectar Blocks and custom ACF/SCF blocks included), taxonomy terms (translated into new terms linked through WPML,
+  with their slugs, descriptions and Yoast meta), internal links in the translated content
+  (pointed at the translated pages), and the featured image.
 - **Faster batched requests** (on by default) sends several short posts per
   model request; turn it off to translate one post per request.
 
@@ -142,6 +143,8 @@ Upload it under **Plugins → Add New → Upload Plugin**, activate, then open
 wp perxel-ai-translate run --lang=en --post_type=page,post --dry-run   # estimate only
 wp perxel-ai-translate run --lang=en --post_type=page --max-cost=3 --batch=5
 wp perxel-ai-translate run --run=7        # continue an interrupted run
+wp perxel-ai-translate terms --lang=en --dry-run   # translate whole taxonomies (terms of a run are done with it)
+wp perxel-ai-translate links --lang=en   # point internal links in translated content at the translated pages
 wp perxel-ai-translate runs               # latest runs with their cost
 wp perxel-ai-translate tick               # move background runs along now
 wp perxel-ai-translate config             # show / set provider, key, model, notes

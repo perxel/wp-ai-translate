@@ -176,6 +176,18 @@ class Cli {
 		}
 		\WP_CLI::log( sprintf( 'Estimate: %s posts, ~%s tokens, ~$%.4f%s', number_format( count( array_merge( ...array_values( $ids_by_type ) ) ) ), number_format( $total_tok ), $total_cost, $budget_hit ? ' (trimmed to --max-cost; the rest stays untranslated)' : '' ) );
 
+		$term_note = '';
+		foreach ( $ids_by_type as $type => $ids ) {
+			$term_items = $ids ? Terms::items_for_posts( $ids, $type, $source, $dest ) : array();
+			if ( $term_items ) {
+				$term_est   = Terms::estimate( $term_items, $source, $dest );
+				$term_note .= sprintf( ' + %d %s term(s), ~$%.4f', count( $term_items ), $type, $term_est['cost_usd'] );
+			}
+		}
+		if ( '' !== $term_note ) {
+			\WP_CLI::log( 'Terms of those posts (new ones are translated with them):' . $term_note );
+		}
+
 		if ( $dry_run ) {
 			return;
 		}
@@ -234,6 +246,164 @@ class Cli {
 			$c      = Runs::counts( $run_id );
 			\WP_CLI::log( sprintf( 'Run #%d: %s (%d done, %d pending, $%.4f)', $run_id, $result, $c['done'], $c['pending'] + $c['translating'], $c['cost_usd'] ) );
 		}
+	}
+
+	/**
+	 * Translate taxonomy terms (name, slug, description, Yoast term meta).
+	 *
+	 * Each new term is created in the target language and joined to the source
+	 * term's WPML translation group. Terms that already have a translation are
+	 * left alone. `run` does this for the terms of the posts it translates;
+	 * this command does it for whole taxonomies, used or not.
+	 *
+	 * ## OPTIONS
+	 *
+	 * --lang=<code>
+	 * : Target language (an active WPML language other than the default).
+	 *
+	 * [--taxonomy=<names>]
+	 * : Comma-separated taxonomies. Default: every WPML-translated taxonomy.
+	 *
+	 * [--dry-run]
+	 * : List the terms and the estimated cost, change nothing.
+	 *
+	 * [--batch=<n>]
+	 * : Terms per model request (1 = one at a time). Default: the Settings choice.
+	 *
+	 * ## EXAMPLES
+	 *
+	 *     wp perxel-ai-translate terms --lang=en --dry-run
+	 *     wp perxel-ai-translate terms --lang=en --taxonomy=category,project_type
+	 *
+	 * @param array $args       Positional args (none).
+	 * @param array $assoc_args Flags.
+	 */
+	public function terms( $args, $assoc_args ) {
+		unset( $args );
+		self::prepare();
+
+		$dest      = isset( $assoc_args['lang'] ) ? sanitize_text_field( $assoc_args['lang'] ) : '';
+		$source    = (string) Wpml::get_default_language();
+		$languages = Wpml::get_active_languages();
+		if ( '' === $dest || ! isset( $languages[ $dest ] ) || $dest === $source ) {
+			\WP_CLI::error( sprintf( '--lang must be an active WPML language other than the default (%s). Active: %s.', $source, implode( ', ', array_keys( $languages ) ) ) );
+		}
+
+		$translated = Terms::taxonomies();
+		$taxonomies = isset( $assoc_args['taxonomy'] ) ? array_filter( array_map( 'trim', explode( ',', $assoc_args['taxonomy'] ) ) ) : $translated;
+		$bad        = array_diff( $taxonomies, $translated );
+		if ( $bad ) {
+			\WP_CLI::error( sprintf( 'Not a WPML-translated taxonomy: %s. Translated: %s.', implode( ', ', $bad ), implode( ', ', $translated ) ) );
+		}
+
+		$items = Terms::items_for_taxonomies( $taxonomies, $source, $dest );
+		if ( ! $items ) {
+			\WP_CLI::success( 'Nothing to translate: every term already has a ' . $dest . ' translation.' );
+			return;
+		}
+
+		$estimate = Terms::estimate( $items, $source, $dest );
+		if ( isset( $assoc_args['dry-run'] ) ) {
+			$table = array();
+			foreach ( $items as $item ) {
+				$table[] = array(
+					'taxonomy' => Terms::taxonomy_of( $item['post_type'] ),
+					'id'       => $item['source_post_id'],
+					'name'     => mb_substr( (string) $item['before']['name'], 0, 50 ),
+				);
+			}
+			\WP_CLI\Utils\format_items( 'table', $table, array( 'taxonomy', 'id', 'name' ) );
+		}
+		\WP_CLI::log( sprintf( 'Estimate: %d terms, ~%s tokens, ~$%.4f', count( $items ), number_format( $estimate['tokens'] ), $estimate['cost_usd'] ) );
+		if ( isset( $assoc_args['dry-run'] ) ) {
+			return;
+		}
+
+		$batch  = isset( $assoc_args['batch'] ) ? max( 1, (int) $assoc_args['batch'] ) : null;
+		$run_id = Terms::create_run(
+			$items,
+			array(
+				'source_lang' => $source,
+				'dest_lang'   => $dest,
+				'batched'     => null === $batch ? Settings::batched() : $batch > 1,
+			)
+		);
+		if ( is_wp_error( $run_id ) ) {
+			\WP_CLI::error( $run_id->get_error_message() );
+		}
+		\WP_CLI::log( sprintf( 'Run #%d: %d terms', $run_id, count( $items ) ) );
+		$this->process( $run_id, $batch, null );
+	}
+
+	/**
+	 * Point internal links in translated content at the translated pages.
+	 *
+	 * Replaces the URLs of the site's own source-language posts and terms in the
+	 * target language's content (post content and excerpt, block JSON included)
+	 * with the target-language permalinks. A run does this for its own posts
+	 * when it ends; use this for content translated earlier, or after more
+	 * pages were translated. No model calls, no cost.
+	 *
+	 * ## OPTIONS
+	 *
+	 * --lang=<code>
+	 * : Target language.
+	 *
+	 * [--post_type=<types>]
+	 * : Comma-separated post types. Default: every translatable type.
+	 *
+	 * [--dry-run]
+	 * : List the posts that would change, change nothing.
+	 *
+	 * ## EXAMPLES
+	 *
+	 *     wp perxel-ai-translate links --lang=en --dry-run
+	 *     wp perxel-ai-translate links --lang=en --post_type=page,project
+	 *
+	 * @param array $args       Positional args (none).
+	 * @param array $assoc_args Flags.
+	 */
+	public function links( $args, $assoc_args ) {
+		unset( $args );
+		self::prepare();
+
+		$dest      = isset( $assoc_args['lang'] ) ? sanitize_text_field( $assoc_args['lang'] ) : '';
+		$source    = (string) Wpml::get_default_language();
+		$languages = Wpml::get_active_languages();
+		if ( '' === $dest || ! isset( $languages[ $dest ] ) || $dest === $source ) {
+			\WP_CLI::error( sprintf( '--lang must be an active WPML language other than the default (%s). Active: %s.', $source, implode( ', ', array_keys( $languages ) ) ) );
+		}
+
+		$translatable = PostTypes::get_translatable_post_types();
+		$types        = isset( $assoc_args['post_type'] ) ? array_filter( array_map( 'trim', explode( ',', $assoc_args['post_type'] ) ) ) : $translatable;
+		$bad          = array_diff( $types, $translatable );
+		if ( $bad ) {
+			\WP_CLI::error( sprintf( 'Not a translatable post type: %s. Translatable: %s.', implode( ', ', $bad ), implode( ', ', $translatable ) ) );
+		}
+
+		$ids = array();
+		foreach ( $types as $type ) {
+			$found = get_posts(
+				array(
+					'post_type'   => $type,
+					'post_status' => 'any',
+					'numberposts' => -1,
+					'fields'      => 'ids',
+				)
+			);
+			foreach ( $found as $id ) {
+				if ( Wpml::get_post_language( $id ) === $dest ) {
+					$ids[] = $id;
+				}
+			}
+		}
+
+		$dry_run = isset( $assoc_args['dry-run'] );
+		$changed = Links::localize_posts( $ids, $source, $dest, $dry_run );
+		if ( $changed ) {
+			\WP_CLI\Utils\format_items( 'table', $changed, array( 'id', 'post_type', 'title', 'links' ) );
+		}
+		\WP_CLI::success( sprintf( '%d link(s) in %d of %d %s post(s)%s.', array_sum( wp_list_pluck( $changed, 'links' ) ), count( $changed ), count( $ids ), $dest, $dry_run ? ' would change' : ' changed' ) );
 	}
 
 	/**
@@ -597,7 +767,7 @@ class Cli {
 						$total,
 						$item['post_type'],
 						$item['source_post_id'],
-						mb_substr( (string) get_the_title( $item['source_post_id'] ), 0, 40 ),
+						mb_substr( Terms::is_item( $item ) ? Terms::label( $item['source_post_id'], Terms::taxonomy_of( $item['post_type'] ) ) : (string) get_the_title( $item['source_post_id'] ), 0, 40 ),
 						$item['status'],
 						'error' === $item['status'] ? ' - ' . $item['error_message'] : sprintf( ' ($%.4f)', (float) $item['cost_usd'] )
 					)

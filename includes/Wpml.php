@@ -90,6 +90,36 @@ class Wpml {
 		);
 	}
 
+	public static function is_taxonomy_translated( $taxonomy ) {
+		return (bool) apply_filters( 'wpml_is_translated_taxonomy', null, $taxonomy );
+	}
+
+	/**
+	 * WPML's translation group of a term. Its element id is the term's
+	 * term_taxonomy_id (not term_id), its type the taxonomy prefixed `tax_`.
+	 *
+	 * @param int    $term_taxonomy_id term_taxonomy_id.
+	 * @param string $taxonomy         Taxonomy.
+	 * @return int|null
+	 */
+	public static function get_term_trid( $term_taxonomy_id, $taxonomy ) {
+		$trid = apply_filters( 'wpml_element_trid', null, $term_taxonomy_id, 'tax_' . $taxonomy );
+		return $trid ? (int) $trid : null;
+	}
+
+	public static function set_term_language_details( $term_taxonomy_id, $taxonomy, $trid, $language_code, $source_language_code ) {
+		do_action(
+			'wpml_set_element_language_details',
+			array(
+				'element_id'           => $term_taxonomy_id,
+				'element_type'         => 'tax_' . $taxonomy,
+				'trid'                 => $trid,
+				'language_code'        => $language_code,
+				'source_language_code' => $source_language_code,
+			)
+		);
+	}
+
 	/**
 	 * Best display name for a language code from get_active_languages()'s map.
 	 *
