@@ -56,10 +56,14 @@ class Translator {
 	 * "Post title (#id)" for the activity log - far easier to scan than a bare
 	 * id. Title trimmed so one line stays readable.
 	 *
-	 * @param int $post_id Post id.
+	 * @param int    $post_id   Post id (a term id for a term item).
+	 * @param string $post_type The item's post type, to tell a term item from a post.
 	 * @return string
 	 */
-	protected static function post_label( $post_id ) {
+	protected static function post_label( $post_id, $post_type = '' ) {
+		if ( Terms::taxonomy_of( $post_type ) ) {
+			return Terms::label( $post_id, Terms::taxonomy_of( $post_type ) );
+		}
 		$post  = get_post( (int) $post_id );
 		$title = $post && '' !== trim( (string) $post->post_title ) ? trim( $post->post_title ) : '(no title)';
 		if ( mb_strlen( $title ) > 50 ) {
@@ -95,6 +99,18 @@ class Translator {
 		return array_values( array_diff( $types, array( 'taxonomy', 'thumbnail' ) ) );
 	}
 
+	/**
+	 * The text types an item sends to the model. A term item always sends its
+	 * name, description and Yoast meta (it exists only because 'taxonomy' was chosen).
+	 *
+	 * @param array $run  Run row.
+	 * @param array $item Item.
+	 * @return array
+	 */
+	protected static function item_text_types( array $run, array $item ) {
+		return Terms::is_item( $item ) ? array( 'taxonomy' ) : self::llm_types( self::resolve_types( $run ) );
+	}
+
 	protected static function build_payload( array $item ) {
 		return Fields::payload_for( $item['source_post_id'], (array) $item['fields'] );
 	}
@@ -128,8 +144,8 @@ class Translator {
 	 * @return array Updated item.
 	 */
 	protected static function translate_step( array $run, array $item ) {
-		$label      = self::post_label( $item['source_post_id'] );
-		$text_types = self::llm_types( self::resolve_types( $run ) );
+		$label      = self::post_label( $item['source_post_id'], $item['post_type'] );
+		$text_types = self::item_text_types( $run, $item );
 
 		if ( empty( $text_types ) ) {
 			Runs::log( $run['id'], $item['id'], $label . ': no text field selected, nothing to send to the model' );
@@ -206,11 +222,24 @@ class Translator {
 		}
 
 		$usage = $result['usage'];
-		$cost  = Provider::estimate_cost( $usage['prompt_tokens'], $usage['completion_tokens'], $run['input_rate'], $run['output_rate'] );
 
 		$translations = self::collapse_blocks( $run, $item, $result['fields'] );
 		$translations = self::guard_placeholders( $run, $item, $translations );
 		self::warn_missing_keys( $run, $item, $translations );
+
+		$retry                       = self::retry_unchanged(
+			$run,
+			array(
+				$item['id'] => array(
+					'item'         => $item,
+					'translations' => $translations,
+				),
+			)
+		)[ $item['id'] ];
+		$translations                = $retry['translations'];
+		$usage['prompt_tokens']     += $retry['prompt_tokens'];
+		$usage['completion_tokens'] += $retry['completion_tokens'];
+		$cost                        = Provider::estimate_cost( $usage['prompt_tokens'], $usage['completion_tokens'], $run['input_rate'], $run['output_rate'] );
 
 		Runs::log(
 			$run['id'],
@@ -231,6 +260,78 @@ class Translator {
 	}
 
 	/**
+	 * A title (or term name, SEO title) the model handed back unchanged although
+	 * its source has words of its own language - all-caps titles do this - is
+	 * asked for once more, alone, with a pointed instruction. The second answer
+	 * is used when it differs; otherwise the first stays and the log says so.
+	 *
+	 * @param array   $run     Run row.
+	 * @param array[] $entries Item id => array( 'item' => item, 'translations' => field key => text ).
+	 * @return array[] Item id => array( 'translations' => ..., 'prompt_tokens' => int, 'completion_tokens' => int ) of the extra request (0 when none).
+	 */
+	public static function retry_unchanged( array $run, array $entries ) {
+		$payload = array();
+		foreach ( $entries as $id => $entry ) {
+			foreach ( (array) $entry['item']['fields'] as $field ) {
+				if ( ! in_array( $field['key'], Fields::TITLE_KEYS, true ) || ! isset( $entry['translations'][ $field['key'] ] ) ) {
+					continue;
+				}
+				$source = Fields::get_value( $entry['item']['source_post_id'], $field );
+				if ( Fields::looks_untranslated( $source, (string) $entry['translations'][ $field['key'] ] ) ) {
+					$payload[ (string) $id ][ $field['key'] ] = $source;
+				}
+			}
+		}
+
+		$out = array();
+		foreach ( $entries as $id => $entry ) {
+			$out[ $id ] = array(
+				'translations'      => $entry['translations'],
+				'prompt_tokens'     => 0,
+				'completion_tokens' => 0,
+			);
+		}
+		if ( ! $payload ) {
+			return $out;
+		}
+
+		Runs::log( $run['id'], 0, sprintf( '%d title(s) came back unchanged (#%s); asking once more', count( $payload, COUNT_RECURSIVE ) - count( $payload ), implode( ', #', array_keys( $payload ) ) ) );
+
+		$result = Provider::translate_batch(
+			$payload,
+			$run['source_lang'],
+			$run['dest_lang'],
+			$run['model'],
+			static function ( $message ) use ( $run ) {
+				Runs::log( $run['id'], 0, 'retry: ' . $message );
+			},
+			sprintf( 'Each value below is a title or name written in "%s" that was returned untranslated by mistake. Translate it into "%s" like any other title, keeping capitals if the original is in capitals.', $run['source_lang'], $run['dest_lang'] )
+		);
+
+		if ( is_wp_error( $result ) ) {
+			Runs::log( $run['id'], 0, 'retry failed, keeping the first answers: ' . $result->get_error_message() );
+			return $out;
+		}
+
+		$share = 1 / max( 1, count( $payload ) );
+		foreach ( $payload as $id => $keys ) {
+			$id = (int) $id;
+			foreach ( $keys as $key => $source ) {
+				$again = $result['results'][ (string) $id ][ $key ] ?? null;
+				if ( is_string( $again ) && '' !== trim( $again ) && ! Fields::looks_untranslated( $source, $again ) ) {
+					$out[ $id ]['translations'][ $key ] = $again;
+				} else {
+					Runs::log( $run['id'], $id, sprintf( '%s: %s still unchanged after the retry, keeping it', self::post_label( $entries[ $id ]['item']['source_post_id'], $entries[ $id ]['item']['post_type'] ), $key ) );
+				}
+			}
+			$out[ $id ]['prompt_tokens']     = (int) round( $result['usage']['prompt_tokens'] * $share );
+			$out[ $id ]['completion_tokens'] = (int) round( $result['usage']['completion_tokens'] * $share );
+		}
+
+		return $out;
+	}
+
+	/**
 	 * Put block-content segments back into the source markup (see Blocks).
 	 *
 	 * @param array $run          Run row.
@@ -242,7 +343,7 @@ class Translator {
 		$warnings     = array();
 		$translations = Fields::collapse( $item['source_post_id'], (array) $item['fields'], $translations, $warnings );
 		foreach ( $warnings as $line ) {
-			Runs::log( $run['id'], $item['id'], self::post_label( $item['source_post_id'] ) . ': block text ' . $line );
+			Runs::log( $run['id'], $item['id'], self::post_label( $item['source_post_id'], $item['post_type'] ) . ': block text ' . $line );
 		}
 		return $translations;
 	}
@@ -264,7 +365,7 @@ class Translator {
 			}
 			$source = Fields::get_value( $item['source_post_id'], $field );
 			if ( ! Fields::placeholders_intact( $source, (string) $translations[ $field['key'] ] ) ) {
-				Runs::log( $run['id'], $item['id'], self::post_label( $item['source_post_id'] ) . ': ' . $field['key'] . ' lost a %%placeholder%% in translation, keeping the source text' );
+				Runs::log( $run['id'], $item['id'], self::post_label( $item['source_post_id'], $item['post_type'] ) . ': ' . $field['key'] . ' lost a %%placeholder%% in translation, keeping the source text' );
 				$translations[ $field['key'] ] = $source;
 			}
 		}
@@ -279,7 +380,7 @@ class Translator {
 			}
 		}
 		if ( $missing ) {
-			Runs::log( $run['id'], $item['id'], self::post_label( $item['source_post_id'] ) . ': fields missing from the model reply - ' . implode( ', ', $missing ) );
+			Runs::log( $run['id'], $item['id'], self::post_label( $item['source_post_id'], $item['post_type'] ) . ': fields missing from the model reply - ' . implode( ', ', $missing ) );
 		}
 	}
 
@@ -294,7 +395,11 @@ class Translator {
 	protected static function write_step( array $run, array $item ) {
 		return Runs::with_write_lock(
 			static function () use ( $run, $item ) {
-				$label        = self::post_label( $item['source_post_id'] );
+				if ( Terms::is_item( $item ) ) {
+					return Terms::write_item( $run, $item );
+				}
+
+				$label        = self::post_label( $item['source_post_id'], $item['post_type'] );
 				$types        = self::resolve_types( $run );
 				$strict       = 'custom' === $run['data_mode'];
 				$allow_create = 'full' === $run['data_mode'];
@@ -403,7 +508,7 @@ class Translator {
 			static function () use ( $run, $item ) {
 				// Another worker held the write lock past the timeout. Write
 				// nothing; the stored preview makes a retry free of model cost.
-				Runs::log( $run['id'], $item['id'], self::post_label( $item['source_post_id'] ) . ': write lock busy, not written - retry this post' );
+				Runs::log( $run['id'], $item['id'], self::post_label( $item['source_post_id'], $item['post_type'] ) . ': write lock busy, not written - retry this post' );
 				return Runs::update_item(
 					$item['id'],
 					array(
@@ -488,7 +593,7 @@ class Translator {
 		$llm     = array();
 
 		foreach ( $items as $item ) {
-			$text_types = self::llm_types( self::resolve_types( $run ) );
+			$text_types = self::item_text_types( $run, $item );
 			if ( empty( $text_types ) ) {
 				$no_text[] = $item;
 			} elseif ( empty( $item['fields'] ) ) {
@@ -514,7 +619,7 @@ class Translator {
 		}
 
 		foreach ( $skipped as $item ) {
-			Runs::log( $run['id'], $item['id'], self::post_label( $item['source_post_id'] ) . ': nothing to translate, skipping' );
+			Runs::log( $run['id'], $item['id'], self::post_label( $item['source_post_id'], $item['post_type'] ) . ': nothing to translate, skipping' );
 			Runs::update_item(
 				$item['id'],
 				array(
@@ -675,10 +780,11 @@ class Translator {
 		}
 
 		$changes = array();
+		$entries = array();
 
 		foreach ( $items as $item ) {
 			$id    = $item['id'];
-			$label = self::post_label( $item['source_post_id'] );
+			$label = self::post_label( $item['source_post_id'], $item['post_type'] );
 			$key   = (string) $id;
 
 			if ( ! array_key_exists( $key, $results ) || ! is_array( $results[ $key ] ) ) {
@@ -703,6 +809,11 @@ class Translator {
 
 			Runs::log( $run['id'], $id, sprintf( '%s: translated - batch share %s', $label, self::cost_label( $cost ) ) );
 
+			$entries[ $id ] = array(
+				'item'         => $item,
+				'translations' => $translations,
+			);
+
 			$changes[ $id ] = array(
 				'error_message'     => null,
 				'preview'           => $translations,
@@ -710,6 +821,14 @@ class Translator {
 				'completion_tokens' => $job_usage['completion_tokens'],
 				'cost_usd'          => $cost,
 			);
+		}
+
+		// Titles the model returned unchanged: one extra request for all of them.
+		foreach ( self::retry_unchanged( $run, $entries ) as $id => $retry ) {
+			$changes[ $id ]['preview']            = $retry['translations'];
+			$changes[ $id ]['prompt_tokens']     += $retry['prompt_tokens'];
+			$changes[ $id ]['completion_tokens'] += $retry['completion_tokens'];
+			$changes[ $id ]['cost_usd']          += Provider::estimate_cost( $retry['prompt_tokens'], $retry['completion_tokens'], $run['input_rate'], $run['output_rate'] );
 		}
 
 		return $changes;
@@ -736,14 +855,10 @@ class Translator {
 			case 'title':
 				$result = self::apply_text_field_group( self::field_defs_for_type( $fields, 'title' ), $dest_post_id, $translations, $strict );
 				if ( $result['success'] && isset( $translations['post_title'] ) && '' !== $translations['post_title'] ) {
-					$slug = sanitize_title( $translations['post_title'] );
-					if ( $slug ) {
-						wp_update_post(
-							array(
-								'ID'        => $dest_post_id,
-								'post_name' => $slug,
-							)
-						);
+					// The slug follows the translated title, for every post type.
+					$slug_note = PostSync::apply_slug( $dest_post_id, $translations['post_title'] );
+					if ( $slug_note ) {
+						$result['message'] = trim( (string) $result['message'] . ' ' . $slug_note );
 					}
 				}
 				return $result;
@@ -968,14 +1083,14 @@ class Translator {
 		}
 
 		foreach ( Runs::items( $run['id'] ) as $sibling ) {
-			if ( (int) $sibling['dest_post_id'] !== $dest_post_id ) {
+			if ( Terms::is_item( $sibling ) || (int) $sibling['dest_post_id'] !== $dest_post_id ) {
 				continue;
 			}
 			if ( in_array( $sibling['status'], array( 'pending', 'translating' ), true ) ) {
 				return;
 			}
 			if ( 'error' === $sibling['status'] ) {
-				Runs::log( $run['id'], $item['id'], self::post_label( $item['source_post_id'] ) . ': another item for post #' . $dest_post_id . ' errored - leaving its status untouched for review' );
+				Runs::log( $run['id'], $item['id'], self::post_label( $item['source_post_id'], $item['post_type'] ) . ': another item for post #' . $dest_post_id . ' errored - leaving its status untouched for review' );
 				return;
 			}
 		}
@@ -993,6 +1108,6 @@ class Translator {
 				'post_status' => $source_status,
 			)
 		);
-		Runs::log( $run['id'], $item['id'], sprintf( '%s: matched destination post #%d status to source (%s)', self::post_label( $item['source_post_id'] ), $dest_post_id, $source_status ) );
+		Runs::log( $run['id'], $item['id'], sprintf( '%s: matched destination post #%d status to source (%s)', self::post_label( $item['source_post_id'], $item['post_type'] ), $dest_post_id, $source_status ) );
 	}
 }

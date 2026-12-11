@@ -318,26 +318,74 @@ class Fields {
 			if ( empty( $meta[ $taxonomy ] ) || ! is_array( $meta[ $taxonomy ] ) ) {
 				continue;
 			}
-			$term_ids = wp_get_object_terms( $post_id, $taxonomy, array( 'fields' => 'ids' ) );
-			if ( is_wp_error( $term_ids ) ) {
-				continue;
-			}
-			foreach ( $term_ids as $term_id ) {
-				foreach ( self::YOAST_TERM_KEYS as $key ) {
-					if ( isset( $meta[ $taxonomy ][ $term_id ][ $key ] ) && '' !== trim( (string) $meta[ $taxonomy ][ $term_id ][ $key ] ) ) {
-						$defs[] = array(
-							'key'       => sprintf( 'yoast_term:%s:%d:%s', $taxonomy, $term_id, $key ),
-							'source'    => 'yoast_term',
-							'taxonomy'  => $taxonomy,
-							'term_id'   => (int) $term_id,
-							'term_meta' => $key,
-						);
-					}
-				}
+			foreach ( PostSync::raw_term_ids( $post_id, $taxonomy ) as $term_id ) {
+				$defs = array_merge( $defs, self::get_yoast_term_field_defs( $term_id, $taxonomy, $meta ) );
 			}
 		}
 
 		return $defs;
+	}
+
+	/**
+	 * Yoast's non-empty meta of one term, as field defs keyed
+	 * `yoast_term:{taxonomy}:{term_id}:{meta key}`.
+	 *
+	 * @param int        $term_id  Term id.
+	 * @param string     $taxonomy Taxonomy.
+	 * @param array|null $meta     The `wpseo_taxonomy_meta` option, when already read.
+	 * @return array
+	 */
+	public static function get_yoast_term_field_defs( $term_id, $taxonomy, $meta = null ) {
+		$defs = array();
+
+		if ( ! defined( 'WPSEO_VERSION' ) ) {
+			return $defs;
+		}
+		if ( null === $meta ) {
+			$meta = get_option( 'wpseo_taxonomy_meta', array() );
+		}
+
+		foreach ( self::YOAST_TERM_KEYS as $key ) {
+			if ( isset( $meta[ $taxonomy ][ $term_id ][ $key ] ) && '' !== trim( (string) $meta[ $taxonomy ][ $term_id ][ $key ] ) ) {
+				$defs[] = array(
+					'key'       => sprintf( 'yoast_term:%s:%d:%s', $taxonomy, $term_id, $key ),
+					'source'    => 'yoast_term',
+					'taxonomy'  => $taxonomy,
+					'term_id'   => (int) $term_id,
+					'term_meta' => $key,
+				);
+			}
+		}
+
+		return $defs;
+	}
+
+	// Fields that are a title or a name: a model that hands one back unchanged has skipped it.
+	const TITLE_KEYS = array( 'post_title', 'name', '_yoast_wpseo_title', 'rank_math_title', 'wpseo_title' );
+
+	/**
+	 * Whether a translated title came back as the source text although the
+	 * source has words of its own language: a title of two or more words with
+	 * letters outside ASCII (accents, other scripts) that is the same text,
+	 * whatever the capitals, is the model skipping it (all-caps titles do
+	 * that). Names that legitimately stay (a brand in plain ASCII) never match.
+	 * %%placeholders%% are ignored.
+	 *
+	 * @param string $source      Source text.
+	 * @param string $translation The model's text.
+	 * @return bool
+	 */
+	public static function looks_untranslated( $source, $translation ) {
+		$plain  = static function ( $text ) {
+			return trim( preg_replace( '/\s+/u', ' ', preg_replace( '/%%[^%]*%%/', ' ', (string) $text ) ) );
+		};
+		$source = $plain( $source );
+		if ( '' === $source || mb_strtolower( $source ) !== mb_strtolower( $plain( $translation ) ) ) {
+			return false;
+		}
+
+		$words = preg_split( '/[^\p{L}\p{N}]+/u', $source, -1, PREG_SPLIT_NO_EMPTY );
+		return count( $words ) >= 2 && 1 === preg_match( '/[^\x00-\x7F]/u', implode( '', preg_grep( '/\p{L}/u', $words ) ) );
 	}
 
 	/**
@@ -507,6 +555,11 @@ class Fields {
 			case 'yoast':
 				return (string) get_post_meta( $post_id, $field['key'], true );
 
+			case 'term':
+				// $post_id is the term id for a term item (see Terms).
+				$term = get_term( (int) $post_id, $field['taxonomy'] );
+				return $term && ! is_wp_error( $term ) ? (string) $term->{$field['key']} : '';
+
 			case 'yoast_term':
 				$meta = get_option( 'wpseo_taxonomy_meta', array() );
 				return (string) ( $meta[ $field['taxonomy'] ][ $field['term_id'] ][ $field['term_meta'] ] ?? '' );
@@ -554,8 +607,9 @@ class Fields {
 				update_post_meta( $post_id, $field['key'], wp_slash( $value ) );
 				break;
 
+			case 'term':
 			case 'yoast_term':
-				// A term meta value is written for the destination language's own term.
+				// A term's own fields are written by Terms::write_item(); a term meta value is written for the destination language's own term.
 				// $post_id is not used; see Translator::apply_type().
 				break;
 		}

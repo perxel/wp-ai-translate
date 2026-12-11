@@ -200,6 +200,7 @@ class Runs {
 			$run = self::get( $run_id );
 			if ( $run && 'done' !== $run['status'] ) {
 				self::set_status( $run_id, 'done' );
+				Links::localize_run( $run );
 			}
 		}
 

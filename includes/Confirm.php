@@ -473,6 +473,16 @@ class Confirm {
 		$resolution = self::resolve_source_ids( $post_ids, $post_type, $source_lang );
 		$items      = array();
 
+		// The terms of these posts that have no translation yet come first, so
+		// the posts' own term remap finds them (and a term written later is
+		// attached to the posts written before it: see Terms).
+		$term_items = in_array( 'taxonomy', $selected_types, true ) ? Terms::items_for_posts( $resolution['resolved'], $post_type, $source_lang, $dest_lang ) : array();
+		$items      = $term_items;
+		$term_ids   = array();
+		foreach ( $term_items as $term_item ) {
+			$term_ids[] = (int) $term_item['source_post_id'];
+		}
+
 		foreach ( $resolution['unresolved'] as $selected_id ) {
 			$items[] = array(
 				'source_post_id' => $selected_id,
@@ -515,7 +525,16 @@ class Confirm {
 				continue;
 			}
 
-			$fields         = Fields::compute_field_plan( $source_id, $selected_types );
+			$fields = Fields::compute_field_plan( $source_id, $selected_types );
+			// A term's Yoast meta is translated once with the term itself, not again per post.
+			$fields         = array_values(
+				array_filter(
+					$fields,
+					static function ( $field ) use ( $term_ids ) {
+						return 'yoast_term' !== $field['source'] || ! in_array( (int) $field['term_id'], $term_ids, true );
+					}
+				)
+			);
 			$has_structural = (bool) array_intersect( array( 'acf', 'taxonomy', 'thumbnail' ), $selected_types );
 			if ( empty( $fields ) && ! $has_structural ) {
 				continue;
@@ -584,7 +603,7 @@ class Confirm {
 			$run_id,
 			0,
 			sprintf(
-				'Run #%d created - %s (%s) - %s to %s - %s - %d post%s%s - reasoning off, fastest-provider routing',
+				'Run #%d created - %s (%s) - %s to %s - %s - %d item%s (%d term%s)%s - reasoning off, fastest-provider routing',
 				$run_id,
 				'' !== $model['label'] ? $model['label'] : $model['id'],
 				$model['id'],
@@ -593,6 +612,8 @@ class Confirm {
 				$scope,
 				$pending_count,
 				1 === $pending_count ? '' : 's',
+				count( $term_items ),
+				1 === count( $term_items ) ? '' : 's',
 				$use_batch ? sprintf( ' - batched, up to %d in parallel', Translator::worker_count( array( 'batched' => true ) ) ) : ''
 			)
 		);

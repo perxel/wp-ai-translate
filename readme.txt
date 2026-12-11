@@ -4,7 +4,7 @@ Tags: translation, wpml, multilingual, ai, anthropic
 Requires at least: 6.2
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 0.0.28
+Stable tag: 0.0.29
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -23,7 +23,8 @@ It is aimed at sites that already run **WPML** and want to translate a lot of co
 * Advanced Custom Fields text, textarea and WYSIWYG fields (including fields nested in Groups, Repeaters and Flexible Content) - other ACF field types are copied as-is
 * Rank Math SEO fields (title, description, focus keyword, social meta) when Rank Math is active
 * Yoast SEO fields (title, meta description, focus keyword, social meta) of posts and terms when Yoast SEO is active; `%%variables%%` are kept
-* Taxonomy terms - remapped to their WPML translations
+* Taxonomy terms - name, slug, description and Yoast term meta are translated into new terms linked through WPML, and each translated post gets its terms in the target language
+* Internal links - links to the site's own pages and terms in translated content point to the translated pages
 * Featured image
 
 **How it works**
@@ -37,7 +38,7 @@ It is aimed at sites that already run **WPML** and want to translate a lot of co
 
 **WP-CLI**
 
-Run translations from a shell with `wp perxel-ai-translate run --lang=en --post_type=page --dry-run` (estimate only), then without `--dry-run`. Options: `--ids`, `--max-cost`, `--batch`, `--force`, `--run=<id>` to continue a run. Posts that already have a translation are skipped, so running the same command again resumes. `wp perxel-ai-translate runs` lists runs with their cost, and `wp perxel-ai-translate config` shows or sets the provider, key, model and translation notes.
+Run translations from a shell with `wp perxel-ai-translate run --lang=en --post_type=page --dry-run` (estimate only), then without `--dry-run`. Options: `--ids`, `--max-cost`, `--batch`, `--force`, `--run=<id>` to continue a run. Posts that already have a translation are skipped, so running the same command again resumes. `wp perxel-ai-translate terms --lang=en` translates whole taxonomies, `wp perxel-ai-translate links --lang=en` points the internal links of translated content at the translated pages, `wp perxel-ai-translate runs` lists runs with their cost, and `wp perxel-ai-translate config` shows or sets the provider, key, model and translation notes.
 
 **Requirements**
 
@@ -122,6 +123,12 @@ Deleting the plugin removes its settings and those tables. Translations already 
 4. History - every run with its languages, model, post count, warnings or errors, word volume and cost.
 
 == Changelog ==
+
+= 0.0.29 =
+* New: **taxonomy terms are translated** - name, slug, description and Yoast term meta - for the terms of the posts in a run, as items of the same run (batched, cost counted), joined to the source term through WPML. `wp perxel-ai-translate terms --lang= [--taxonomy=] [--dry-run]` does whole taxonomies.
+* New: **internal links** in translated content (post content and excerpt, block JSON included) are pointed at the target-language pages and terms when a run ends; `wp perxel-ai-translate links --lang=` does it for content translated earlier.
+* Fixed: a translated post's terms are written with WPML switched to the target language, and source-language terms left on it are removed; Yoast's primary term is remapped.
+* Fixed: a title returned untranslated by the model (all-caps titles did) is asked for once more; the post slug follows the translated title for every post type and a slug that does not stick is reported.
 
 = 0.0.28 =
 * New: **Anthropic** as a second provider, beside OpenRouter (still the default). Pick it under Settings, add your Anthropic key and a Claude model id; prices come from a built-in table you can edit, and the real cost of every run is worked out from the usage Anthropic reports.
